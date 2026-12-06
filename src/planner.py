@@ -1,0 +1,1113 @@
+import re
+import json
+from dataclasses import dataclass, field
+from typing import List, Dict, Any, Optional, Tuple
+from src.memory import AgentMemory
+from src.tools import TOOL_REGISTRY
+
+
+NEGATION_WINDOW_RE = re.compile(
+    r'(?:不要|不用|不需要|先不要|先別|(?<![分特區級類性個])別|暫不|暫時不要|取消|不想|勿|免|不可|不可以|不好|不行|不是|沒要|don\'t|do\s+not|cancel|skip|stop|never|not)\s*.{0,8}$',
+    re.IGNORECASE,
+)
+
+STANDALONE_REJECTION_SET = {
+    "不要", "不要！", "不用", "不用了", "不需要", "先不要", "先不用", "先別", "暫不",
+    "取消", "取消簽派", "不要簽派", "不用簽派", "別簽派", "先不要簽派", "暫不簽派",
+    "不好", "不行", "不可以", "不是", "算了", "不用了謝謝",
+    "no", "nope", "nah", "cancel", "no thanks", "don't", "do not",
+}
+
+
+def is_negative_rejection(text: str) -> bool:
+    """Returns True if the user message is an explicit refusal/cancellation (e.g. '不可以', '不要簽派', '取消')."""
+    clean = (text or "").strip().lower().rstrip("！!。.~～ ")
+    if not clean:
+        return False
+    if clean in STANDALONE_REJECTION_SET:
+        return True
+    if any(clean.startswith(prefix) for prefix in ("不要", "不用", "不需要", "先不要", "先別", "別簽派", "取消", "暫不", "不可", "不可以", "不好", "不行", "cancel", "no ", "don't", "do not")):
+        return True
+    return False
+
+
+def is_negated_intent(text: str, target_keywords: List[str]) -> bool:
+    """
+    Returns True if any occurrence of target_keywords in text is locally preceded
+    by a negation cue (e.g., '先不要直接幫我簽派', '不要簽派 BR3', 'cancel dispatch').
+    """
+    if not text:
+        return False
+    t_low = text.lower()
+    for kw in target_keywords:
+        k_low = kw.lower()
+        start = 0
+        while True:
+            idx = t_low.find(k_low, start)
+            if idx == -1:
+                break
+            prefix_window = t_low[max(0, idx - 14):idx]
+            if NEGATION_WINDOW_RE.search(prefix_window):
+                return True
+            start = idx + len(k_low)
+    return False
+
+
+AIRPORT_ALIASES: Dict[str, str] = {
+    "桃園": "RCTP", "台北桃園": "RCTP", "中正": "RCTP", "taoyuan": "RCTP",
+    "松山": "RCSS", "台北松山": "RCSS", "songshan": "RCSS",
+    "高雄": "RCKH", "小港": "RCKH", "kaohsiung": "RCKH",
+    "台中": "RCMQ", "清泉崗": "RCMQ",
+    "成田": "RJAA", "東京成田": "RJAA", "narita": "RJAA",
+    "羽田": "RJTT", "東京羽田": "RJTT", "haneda": "RJTT",
+    "東京": "RJAA",
+    "關西": "RJBB", "大阪": "RJBB", "kansai": "RJBB", "osaka": "RJBB",
+    "名古屋": "RJGG", "福岡": "RJFF", "沖繩": "ROAH", "那霸": "ROAH",
+    "香港": "VHHH", "赤鱲角": "VHHH", "hong kong": "VHHH",
+    "澳門": "VMMC", "新加坡": "WSSS", "樟宜": "WSSS", "singapore": "WSSS",
+    "吉隆坡": "WMKK", "曼谷": "VTBS", "胡志明": "VVTS", "馬尼拉": "RPLL",
+    "首爾": "RKSI", "仁川": "RKSI", "金浦": "RKSS",
+    "華盛頓": "KIAD", "杜勒斯": "KIAD",
+    "洛杉磯": "KLAX", "舊金山": "KSFO", "西雅圖": "KSEA", "紐約": "KJFK",
+    "芝加哥": "KORD", "休士頓": "KIAH", "達拉斯": "KDFW",
+    "溫哥華": "CYVR", "多倫多": "CYYZ",
+    "倫敦": "EGLL", "希斯洛": "EGLL", "巴黎": "LFPG", "法蘭克福": "EDDF",
+    "慕尼黑": "EDDM", "阿姆斯特丹": "EHAM", "維也納": "LOWW", "米蘭": "LIMC",
+    "布里斯本": "YBBN", "雪梨": "YSSY", "奧克蘭": "NZAA", "安克拉治": "PANC",
+}
+
+DEFAULT_RUNWAYS: Dict[str, str] = {
+    "RCTP": "05L", "RCSS": "10", "RCKH": "09", "RCMQ": "36",
+    "RJAA": "16R", "RJBB": "06R", "RJTT": "34R", "RJFF": "16", "RJGG": "36",
+    "VHHH": "07L", "VMMC": "34", "WSSS": "02L", "VTBS": "19L", "RKSI": "33L",
+    "KIAD": "01R", "KLAX": "24R", "KSFO": "28R", "KSEA": "16L", "KJFK": "31L",
+    "EGLL": "27L", "LFPG": "26L", "EDDF": "25C", "LOWW": "16", "YBBN": "01R",
+}
+
+NON_ICAO_WORDS = {
+    "ROTW", "LIVE", "BRVA", "PASS", "FAIL", "TEST", "DEMO", "USER", "RANK",
+    "INFO", "HELP", "MENU", "STAR", "HIGH", "WIND", "SAFE", "BEST", "GOOD",
+    "FAST", "LONG", "NONE", "NULL", "TRUE", "PLAN", "STEP", "NEXT", "LAST",
+    "CALL", "SIGN", "ONLY", "WITH", "FROM", "WHAT", "WHEN", "NEED", "WANT",
+    "SHOW", "LIST", "FIND", "LOAD", "SAVE", "OPEN", "READ", "EDIT", "COPY",
+    "SEND", "DONE", "OKAY", "SURE", "EXAM", "RULE", "TAXI", "CREW", "GEAR",
+    "FLAP", "VNAV", "LNAV", "AUTO", "WAIT", "KIAS", "KNOT", "FEET", "HARD",
+    "SOFT", "LAND", "TAKE", "OVER", "STOP", "ZERO", "MORE", "LESS", "MOST",
+    "FULL", "PART", "TIME", "DATE", "YEAR", "WEEK", "DAYS", "HOUR", "MINS",
+    "SECS", "KGS", "LBS", "NM", "FPM", "TODO", "NOTE", "TYPE", "CODE",
+    "NAME", "TEXT", "JSON", "HTTP", "HTML", "POST", "HEAD", "GETS", "PUTS",
+    "AERO", "SIMB", "REAL", "MOCK", "AUTH", "FAILS", "CHAT", "MAIN",
+}
+
+TOOL_CATALOG_SCHEMA: List[Dict[str, Any]] = [
+    {"name": "fetch_aviation_weather", "args": ["icao", "runway"], "desc": "查詢機場即時 METAR 天氣、計算跑道側風與逆風分量及適航風險"},
+    {"name": "query_virtual_routes", "args": ["dep_icao", "arr_icao", "aircraft_type"], "desc": "依起降機場與機型查詢長榮/立榮虛擬航網可用班次"},
+    {"name": "query_flight_route_by_number", "args": ["flight_number"], "desc": "依指定航班編號 (如 BR3, BR184) 查詢精準起訖機場、機型與航程"},
+    {"name": "generate_dispatch", "args": ["flight_number", "aircraft_type", "dep_icao", "arr_icao"], "desc": "為機長執行正式航班簽派放行與 SimBrief OFP 生成"},
+    {"name": "analyze_flight_telemetry", "args": ["file_path", "aircraft_type"], "desc": "審查黑盒子 CSV 飛行遙測紀錄，檢測滑行超速與硬著陸 (>1.6G) 違規"},
+    {"name": "query_flight_sop_and_regulations", "args": ["query", "top_k", "category"], "desc": "檢索長榮虛擬航空官方 SOP 手冊、LIVE 機隊規範與術科實作考核標準 (RAG)"},
+    {"name": "query_pilot_profile", "args": ["query_type"], "desc": "查詢已登入飛官之個人呼號、點數餘額、飛行時數、階級與營運數據"},
+    {"name": "search_pilot_user", "args": ["keyword"], "desc": "依呼號或使用者名稱搜尋飛官名冊與執飛資格"},
+    {"name": "query_store_catalog", "args": ["category"], "desc": "唯讀查詢飛官商城商品目錄與目前點數餘額"},
+    {"name": "query_leaderboard", "args": ["category", "sort_by", "days"], "desc": "查詢飛官或 ATC 管制員排行榜 (時數/點數/接地率/架次)"},
+    {"name": "query_calendar_events", "args": ["limit", "include_rotw"], "desc": "查詢 CrewCenter 官方活動行事曆、大聯飛與 ROTW 活動"},
+    {"name": "query_pilot_inventory", "args": [], "desc": "唯讀查詢已登入飛官的個人背包道具與包機券/特許卡"},
+    {"name": "query_media_gallery", "args": ["limit"], "desc": "查詢 CrewCenter 影音藝廊精選飛官投稿作品"},
+    {"name": "query_live_radar_and_tracker", "args": ["callsign", "icao"], "desc": "追蹤即時在空班機航跡與線上雷達位置"},
+    {"name": "query_pilot_pireps", "args": ["limit"], "desc": "查詢個人近期歷史飛行報告 (PIREP) 與落地垂直速度紀錄"},
+    {"name": "query_active_dispatch", "args": [], "desc": "查詢飛官當前已核發之有效簽派放行單狀態"},
+    {"name": "query_atc_status", "args": [], "desc": "查詢個人 ATC 航管員等級、執勤時數與距離下一級差距"},
+    {"name": "query_atc_mentoring_eligibility", "args": [], "desc": "審查是否滿足 /atc/mentoring 航管導師培訓 5 大前置條件"},
+    {"name": "query_live_overview", "args": [], "desc": "查詢 /live/overview 長榮 LIVE 機隊即時在線營運總覽"},
+    {"name": "query_codeshare_partners", "args": [], "desc": "查詢星空聯盟與長榮 Codeshare 聯營合作夥伴總數與名單"},
+    {"name": "recommend_routes_and_codeshares", "args": ["category", "airline"], "desc": "推薦熱門航線、長短程航線、ROTW 雙倍哩程航線或 Codeshare 聯營航線"},
+]
+
+
+@dataclass
+class PlanStep:
+    step_id: int
+    sub_goal: str
+    tool_name: str
+    args: Dict[str, Any] = field(default_factory=dict)
+    depends_on: List[int] = field(default_factory=list)
+    is_optional: bool = False
+    reason: str = ""
+
+
+@dataclass
+class ExecutionPlan:
+    user_query: str
+    clauses: List[str]
+    steps: List[PlanStep]
+    planning_mode: str = "semantic_decomposer"
+    requires_hitl_pending: bool = False
+    llm_calls_used: int = 0
+    notes: List[str] = field(default_factory=list)
+    unmapped_clauses: List[str] = field(default_factory=list)
+
+
+class TaskPlanner:
+    """
+    Hybrid Multi-Task Planner & Semantic Tool Selector for BRVA Agent.
+    Decomposes compound natural-language aviation requests into an ordered
+    multi-step execution plan with entity resolution and working-memory linking.
+    """
+
+    CLAUSE_SPLIT_PATTERN = re.compile(
+        r'(?:\s*(?:順便|然後|接著|再幫我|再請|並且|並請|並幫我|同時|以及|另外|還有|最後|；|;|\n)\s*)'
+    )
+
+    def extract_icaos(self, text: str) -> List[str]:
+        """Extracts all valid ICAO airport codes from explicit 4-letter codes and city aliases."""
+        found: List[Tuple[int, str]] = []
+        seen = set()
+
+        # 1. Explicit 4-letter uppercase ICAO codes in text order
+        for match in re.finditer(r'(?<![A-Z0-9])([A-Z]{4})(?![A-Z0-9])', text.upper()):
+            code = match.group(1)
+            if code not in NON_ICAO_WORDS and code not in seen:
+                # Filter out flight/airline prefixes accidentally glued like BR184 (already blocked by digits)
+                found.append((match.start(), code))
+                seen.add(code)
+
+        # 2. Airport/city aliases (sorted longest first to prefer "台北桃園" over "台北")
+        lower_text = text.lower()
+        for alias in sorted(AIRPORT_ALIASES.keys(), key=len, reverse=True):
+            idx = lower_text.find(alias)
+            if idx != -1:
+                icao = AIRPORT_ALIASES[alias]
+                if icao not in seen:
+                    found.append((idx, icao))
+                    seen.add(icao)
+
+        found.sort(key=lambda item: item[0])
+        return [icao for _, icao in found]
+
+    def extract_runways(self, text: str) -> List[Tuple[int, str]]:
+        """Extracts runway designators like 05L, 16R, 28R, 10, 09 with their character positions."""
+        results: List[Tuple[int, str]] = []
+        seen_spans = set()
+        patterns = [
+            r'(?<![A-Z0-9])(\d{2}[LRC]?)\s*(?:號)?跑道',
+            r'(?:跑道|RWY)\s*(\d{2}[LRC]?)(?![A-Z0-9])',
+            r'(?<![A-Z0-9])(\d{2}[LRC])(?![A-Z0-9])',
+        ]
+        for pat in patterns:
+            for m in re.finditer(pat, text, re.IGNORECASE):
+                rwy = m.group(1).upper()
+                span = (m.start(1), m.end(1))
+                if span not in seen_spans:
+                    results.append((m.start(1), rwy))
+                    seen_spans.add(span)
+        results.sort(key=lambda x: x[0])
+        return results
+
+    def extract_aircraft(self, text: str) -> Optional[str]:
+        ac_match = re.search(
+            r'\b(B78X|B789|B788|B77W|B77F|B744|B748|A321|A333|A339|A359|A380|MD11|78X|787|77W|777|321|333|359|380)\b',
+            text,
+            re.IGNORECASE,
+        )
+        if not ac_match:
+            return None
+        raw = ac_match.group(1).upper()
+        alias_map = {
+            "787": "B78X", "78X": "B78X",
+            "777": "B77W", "77W": "B77W",
+            "321": "A321", "333": "A333",
+            "359": "A359", "380": "A380",
+        }
+        return alias_map.get(raw, raw)
+
+    def extract_flight_number(self, text: str) -> Optional[str]:
+        m = re.search(r'(?<![A-Z0-9])(BR\s*\d+|EVA\s*\d+)(?![A-Z0-9])', text, re.IGNORECASE)
+        if m:
+            raw = m.group(1).replace(" ", "").upper()
+            if raw.startswith("EVA"):
+                # Distinguish pilot callsigns like EVA001 / EVA495BR from flight numbers
+                if "BR" in text[m.end():m.end() + 2].upper() or len(raw) <= 6 and any(w in text for w in ["飛官", "呼號", "機長", "搜尋", "誰是"]):
+                    return None
+                return "BR" + raw[3:]
+            return raw
+
+        # Also recognize UNI Air (B7xxxx, >=4 digits to avoid Boeing B737/B747/B777/B787/B789)
+        # or explicit carrier codes / bare flight numbers in flight/dispatch queries
+        if re.search(r'(?:簽派|派飛|dispatch|執飛|航班|航線|班號|班次|飛哪|查)', text, re.IGNORECASE):
+            m_other = re.search(
+                r'(?<![A-Z0-9])(B7\s*\d{4,}|(?:CI|CX|NH|SQ|TG|OZ|JX|AE|IT|JL|KE|UA|AC|LH|AF|KL|BA)\s*\d+)(?![A-Z0-9])',
+                text,
+                re.IGNORECASE,
+            )
+            if m_other:
+                return m_other.group(1).replace(" ", "").upper()
+        return None
+
+    def extract_any_file_path(self, text: str) -> Optional[str]:
+        """Extracts any mentioned filename/path (e.g. .csv, .txt, .pdf, .png, .json, .xlsx)."""
+        # Match Windows/POSIX file paths or standalone filenames with extensions
+        m = re.search(
+            r'([A-Za-z]:\\[^\s"\'<>|，,；;()（）]+?\.[A-Za-z0-9]{1,8}|[^\s"\'<>|，,；;()（）:：]+?\.(?:csv|txt|json|pdf|png|jpg|jpeg|webp|xlsx|xls|zip|xml|log|md|docx))',
+            text,
+            re.IGNORECASE,
+        )
+        if m:
+            return m.group(1).strip().strip("`'\"。！!？?")
+        return None
+
+    def extract_csv_path(self, text: str) -> Optional[str]:
+        any_file = self.extract_any_file_path(text)
+        if any_file:
+            return any_file
+        if "黑盒子" in text or "遙測" in text or "飛行紀錄審核" in text or "審查" in text:
+            if "fail" in text.lower() or "違規" in text or "不合格" in text:
+                return "sample_flight_fail.csv"
+            if "pass" in text.lower() or "合格" in text:
+                return "sample_flight_pass.csv"
+        return None
+
+    def split_clauses(self, user_text: str) -> List[str]:
+        """
+        Splits a compound user request into logical operational sub-clauses while
+        keeping cohesive single-goal phrases intact.
+        """
+        # First split on explicit conjunction boundaries
+        raw_parts = self.CLAUSE_SPLIT_PATTERN.split(user_text.strip())
+        clauses: List[str] = []
+        for part in raw_parts:
+            p = part.strip(" ，,。！!？?、")
+            if not p:
+                continue
+            # Secondary split on Chinese comma / pause mark ONLY if both halves express distinct tool verbs/domains
+            sub_parts = [sp.strip(" ，,。！!？?、") for sp in re.split(r'[，,、]+', p) if sp.strip(" ，,。！!？?、")]
+            if len(sub_parts) > 1:
+                merged: List[str] = [sub_parts[0]]
+                for nxt in sub_parts[1:]:
+                    prev = merged[-1]
+                    if self._should_keep_together(prev, nxt):
+                        merged[-1] = f"{prev}，{nxt}"
+                    else:
+                        merged.append(nxt)
+                for item in merged:
+                    clauses.extend(self._split_cross_domain_conjunctions(item))
+            else:
+                clauses.extend(self._split_cross_domain_conjunctions(p))
+        return clauses or [user_text.strip()]
+
+    def _split_cross_domain_conjunctions(self, clause: str) -> List[str]:
+        """
+        Splits single clauses joined by '與/跟/和' ONLY when left and right sides
+        belong to disjoint operational domains (e.g., '桃園天氣與地面滑行速限 SOP').
+        """
+        if "比較" in clause:
+            return [clause]
+        m = re.search(r'\s*(?:與|跟|和)\s*', clause)
+        if not m:
+            return [clause]
+        left = clause[:m.start()].strip(" ，,。！!？?、")
+        right = clause[m.end():].strip(" ，,。！!？?、")
+        if len(left) < 3 or len(right) < 3:
+            return [clause]
+        left_doms = self._classify_clause_domains(left)
+        right_doms = self._classify_clause_domains(right)
+        if left_doms and right_doms and left_doms.isdisjoint(right_doms):
+            return [left] + self._split_cross_domain_conjunctions(right)
+        return [clause]
+
+    def _should_keep_together(self, prev: str, nxt: str) -> bool:
+        """Determines whether two comma-separated phrases belong to the same single operational task."""
+        combined = f"{prev}，{nxt}"
+        # Keep cohesive route + destination weather planning prompt together as a 1-intent planning chain
+        if any(w in prev for w in ["目前在", "預計開", "從", "由"]) and any(w in nxt for w in ["目的地天氣", "推薦", "風向風險", "降落時需要注意"]):
+            # UNLESS nxt explicitly asks for SOP/rules/profile/leaderboard/etc.
+            if not any(other in nxt.lower() for other in ["sop", "手冊", "規章", "速限", "啟動", "點數", "排行", "行事曆", "rotw", "黑盒子", "csv", "背包", "atc"]):
+                return True
+        # Merge non-intent preamble (e.g. "我目前在桃園 (RCTP)") into the following actionable clause
+        if not self._has_distinct_intent_marker(prev) and not self.extract_flight_number(prev):
+            return True
+        # Keep short modifiers attached unless they have their own distinct intent
+        if len(nxt) <= 6 and not self._has_distinct_intent_marker(nxt):
+            return True
+        # Keep pure flight-number query phrases like "查詢 BR184 飛哪裡、用什麼機型" together
+        if self.extract_flight_number(prev) and not self._has_distinct_intent_marker(nxt):
+            return True
+        if "比較" in combined and self._classify_clause_domains(prev) == self._classify_clause_domains(nxt):
+            return True
+        return False
+
+    def _has_distinct_intent_marker(self, text: str) -> bool:
+        t = text.lower()
+        markers = [
+            "天氣", "metar", "側風", "風向", "風速", "能見度", "吹什麼風", "落地嗎", "適航",
+            "sop", "手冊", "規章", "規定", "啟動順序", "滑行速限", "一票否決", "考核", "live 機隊規定",
+            "簽派", "派飛", "dispatch", "推薦", "航班", "班次", "航線",
+            "黑盒子", ".csv", "遙測", "審核", "審查",
+            "點數", "時數", "階級", "個人檔案", "排行", "榜", "行事曆", "rotw", "活動", "大聯飛",
+            "背包", "道具", "商城", "藝廊", "在空", "雷達", "誰在飛", "pirep", "飛行紀錄",
+            "atc", "mentoring", "受訓", "培訓", "codeshare", "聯營", "live/overview", "機隊總覽",
+            "搜尋飛官", "呼號",
+        ]
+        return any(m in t for m in markers)
+
+    def _classify_clause_domains(self, text: str) -> set:
+        t = text.lower()
+        domains = set()
+        if any(w in t for w in ["天氣", "metar", "側風", "風向", "風速", "吹什麼風", "能落地嗎", "適合降落", "能見度", "風況"]):
+            domains.add("weather")
+        if any(w in t for w in ["sop", "手冊", "規章", "規定", "規範", "啟動順序", "滑行速限", "速限", "一票否決", "考核", "墜機", "wait landing", "預約"]):
+            domains.add("rag")
+        if any(w in t for w in ["黑盒子", ".csv", "遙測", "審核", "審查"]):
+            domains.add("telemetry")
+        if any(w in t for w in ["航線", "班次", "航班", "飛往", "推薦", "簽派", "dispatch", "執飛"]):
+            domains.add("route")
+        if any(w in t for w in ["我的點數", "點數餘額", "個人檔案", "我的時數", "我的階級"]):
+            domains.add("profile")
+        if any(w in t for w in ["商城", "商店", "商品", "買得起", "夠不夠買"]):
+            domains.add("store")
+        if any(w in t for w in ["atc", "航管", "mentoring", "受訓"]):
+            domains.add("atc")
+        if any(w in t for w in ["排行", "榜單", "leaderboard"]):
+            domains.add("leaderboard")
+        if any(w in t for w in ["行事曆", "活動", "大聯飛", "rotw"]):
+            domains.add("calendar")
+        return domains
+
+    def _resolve_dep_arr(
+        self,
+        clause: str,
+        global_icaos: List[str],
+        memory: Optional[AgentMemory]
+    ) -> Tuple[str, str]:
+        """Resolves departure and arrival ICAOs accurately from clause, full prompt, or WorkingMemory."""
+        clause_icaos = self.extract_icaos(clause)
+        if len(clause_icaos) >= 2:
+            return clause_icaos[0], clause_icaos[1]
+
+        # Check explicit directional cues for single ICAO
+        if len(clause_icaos) == 1:
+            single = clause_icaos[0]
+            if any(p in clause for p in ["飛往", "前往", "到", "去"]) and not any(d in clause for d in [f"從{single}", f"由{single}"]):
+                # Check if global prompt had another dep ICAO
+                for g in global_icaos:
+                    if g != single:
+                        return g, single
+                dep_mem = memory.working_memory.last_dep_icao if memory else None
+                return (dep_mem or "RCTP"), single
+            # Otherwise if global had 2 ICAOs
+            if len(global_icaos) >= 2:
+                return global_icaos[0], global_icaos[1]
+            return single, (memory.working_memory.last_arr_icao if memory and memory.working_memory.last_arr_icao else "RJAA")
+
+        if len(global_icaos) >= 2:
+            return global_icaos[0], global_icaos[1]
+        if len(global_icaos) == 1:
+            return "RCTP", global_icaos[0]
+
+        if memory:
+            wm = memory.working_memory
+            if wm.last_dep_icao and wm.last_arr_icao:
+                return wm.last_dep_icao, wm.last_arr_icao
+
+        return "RCTP", "RJAA"
+
+    def _plan_weather_for_clause(
+        self,
+        clause: str,
+        full_text: str,
+        memory: Optional[AgentMemory],
+        step_counter_start: int
+    ) -> List[PlanStep]:
+        """Plans one or more weather tool calls (supporting multi-airport comparison & working memory)."""
+        steps: List[PlanStep] = []
+        icaos = self.extract_icaos(clause)
+        runways = self.extract_runways(clause)
+
+        # Anaphora resolution from working memory when user only specifies a runway or "剛才那個機場"
+        if not icaos and memory:
+            wm = memory.working_memory
+            if any(k in clause for k in ["目的地", "降落機場", "那邊", "抵達機場"]) and wm.last_arr_icao:
+                icaos = [wm.last_arr_icao]
+            elif (runways or any(k in clause for k in ["剛才", "那個機場", "換成", "改用", "這班", "再算", "天氣呢"])) and (wm.last_icao or wm.last_arr_icao):
+                icaos = [wm.last_icao or wm.last_arr_icao]
+
+        # Fall back to global ICAOs or previous flight/active-dispatch step's airports
+        if not icaos:
+            wants_both = any(k in clause for k in ["兩邊", "起降", "出發和抵達", "出發與目的地", "起飛與目的地", "起飛和目的地"])
+            has_flt_ctx = bool(self.extract_flight_number(full_text))
+            has_active_ctx = any(k in full_text for k in ["當前簽派", "目前簽派", "現在簽派", "我的簽派", "放行單"])
+            if wants_both and (has_flt_ctx or has_active_ctx):
+                return [
+                    PlanStep(
+                        step_id=step_counter_start,
+                        sub_goal="依前序航班查詢結果解析起飛機場即時 METAR 與側風",
+                        tool_name="fetch_aviation_weather",
+                        args={"icao": "_FROM_PREVIOUS_DEP_", "runway": "_AUTO_"},
+                        reason="動態解析起飛機場氣象",
+                    ),
+                    PlanStep(
+                        step_id=step_counter_start + 1,
+                        sub_goal="依前序航班查詢結果解析目的地機場即時 METAR 與側風",
+                        tool_name="fetch_aviation_weather",
+                        args={"icao": "_FROM_PREVIOUS_ARR_", "runway": "_AUTO_"},
+                        reason="動態解析目的地機場氣象",
+                    ),
+                ]
+            if any(k in clause for k in ["目的地", "抵達", "降落機場", "那邊天氣"]) and (has_flt_ctx or has_active_ctx):
+                target_placeholder = "_FROM_PREVIOUS_ARR_" if has_flt_ctx else "_FROM_ACTIVE_DISPATCH_ARR_"
+                steps.append(PlanStep(
+                    step_id=step_counter_start,
+                    sub_goal="依前序航班/簽派查詢結果解析目的地機場即時 METAR 與側風",
+                    tool_name="fetch_aviation_weather",
+                    args={"icao": target_placeholder, "runway": runways[0][1] if runways else "_AUTO_"},
+                    reason="動態解析航班目的地機場與跑道側風",
+                ))
+                return steps
+            global_icaos = self.extract_icaos(full_text)
+            if global_icaos:
+                # For destination weather in a route context, pick the arrival (last) ICAO
+                icaos = [global_icaos[-1]]
+            else:
+                icaos = ["RCTP"]
+
+        # Map each ICAO to its nearest runway in clause, or default runway
+        rwy_positions = list(runways)
+        icao_positions: List[Tuple[int, str]] = []
+        upper_c = clause.upper()
+        lower_c = clause.lower()
+        for code in icaos:
+            pos = upper_c.find(code)
+            if pos == -1:
+                for alias, mapped in AIRPORT_ALIASES.items():
+                    if mapped == code and alias in lower_c:
+                        pos = lower_c.find(alias)
+                        break
+            icao_positions.append((pos if pos != -1 else 0, code))
+
+        for idx, (pos, code) in enumerate(icao_positions):
+            chosen_rwy = None
+            if len(icaos) == 1 and rwy_positions:
+                chosen_rwy = rwy_positions[0][1]
+            elif rwy_positions:
+                # Match runway that appears after this ICAO and before the next ICAO
+                next_pos = icao_positions[idx + 1][0] if idx + 1 < len(icao_positions) else len(clause) + 100
+                candidates = [r for r_pos, r in rwy_positions if pos <= r_pos < next_pos]
+                if candidates:
+                    chosen_rwy = candidates[0]
+                elif idx < len(rwy_positions):
+                    chosen_rwy = rwy_positions[idx][1]
+            if not chosen_rwy:
+                chosen_rwy = DEFAULT_RUNWAYS.get(code, "16R")
+
+            steps.append(PlanStep(
+                step_id=step_counter_start + len(steps),
+                sub_goal=f"查詢 {code} 機場即時 METAR 與 {chosen_rwy} 跑道側風分析",
+                tool_name="fetch_aviation_weather",
+                args={"icao": code, "runway": chosen_rwy},
+                reason=f"解析機場 {code} (跑道 {chosen_rwy}) 氣象與適航風險",
+            ))
+
+        return steps
+
+    def _plan_single_clause(
+        self,
+        clause: str,
+        full_text: str,
+        memory: Optional[AgentMemory],
+        next_step_id: int,
+        global_icaos: List[str],
+    ) -> Tuple[List[PlanStep], bool]:
+        """
+        Semantically maps a single clause to one or more concrete PlanSteps.
+        Returns (steps, sets_pending_dispatch).
+        """
+        c_low = clause.lower()
+        steps: List[PlanStep] = []
+        sets_pending = False
+
+        # 1. Pilot profile & stats (我的點數/時數/階級/個人檔案) + Cross-Tool Affordability with Store
+        if any(k in clause for k in ["查我的點數", "我的點數", "點數餘額", "多少點", "我有幾點", "我的時數", "飛行時數", "我的階級", "個人檔案", "個人資料", "帳號資訊"]) and not any(lb in c_low for lb in ["榜", "排行", "名次", "leaderboard"]):
+            q_type = "summary"
+            if any(k in c_low for k in ["點數", "point"]):
+                q_type = "points"
+            elif any(k in c_low for k in ["時數", "小時", "hour"]):
+                q_type = "hours"
+            elif any(k in c_low for k in ["階級", "rank"]):
+                q_type = "rank"
+            elif any(k in c_low for k in ["數據", "統計", "營運", "接地"]):
+                q_type = "stats"
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal="查詢飛官個人檔案與積分數據",
+                tool_name="query_pilot_profile",
+                args={"query_type": q_type},
+                reason=f"查詢個人{q_type}資訊",
+            ))
+            if any(s in clause for s in ["商城", "商店", "買得起", "夠不夠買", "商品", "道具"]):
+                steps.append(PlanStep(
+                    step_id=next_step_id + 1,
+                    sub_goal="唯讀查詢飛官商城商品目錄並比對點數可兌換項目",
+                    tool_name="query_store_catalog",
+                    args={},
+                    depends_on=[next_step_id],
+                    reason="跨工具連動比對飛官點數與商城售價",
+                ))
+            return steps, False
+
+        # 2. Search pilot user by callsign or keyword
+        search_pilot_patterns = [
+            "搜尋", "搜尋某個", "查某個", "找某個", "查飛官", "搜尋飛官", "找飛官",
+            "查使用者", "搜尋使用者", "搜尋呼號", "查呼號", "飛官資料", "飛官檔案", "誰是"
+        ]
+        has_search_action = any(k in clause for k in search_pilot_patterns) and any(
+            w in c_low for w in ["飛官", "使用者", "呼號", "機長", "user", "callsign", "eva", "pilot"]
+        )
+        direct_cs_search = bool(re.search(r'(?:搜尋|查詢|找|查)?\s*(?:飛官|機師|使用者|呼號)?\s*(EVA\s*\d+[A-Z]*|EVA[A-Z0-9_\-]+)', clause, re.IGNORECASE)) and any(
+            w in clause for w in ["查", "搜尋", "找", "是誰", "檔案", "資料", "callsign", "user"]
+        )
+        if (has_search_action or direct_cs_search) and not any(k in clause for k in ["我的", "查我的", "排行榜", "在空", "雷達", "簽派", "執飛"]):
+            kw_match = re.search(r'(?:搜尋|查詢|找|查)?\s*(?:飛官|機師|使用者|帳號|呼號)?\s*[:：]?\s*([a-zA-Z0-9_\-]+)', clause, re.IGNORECASE)
+            target = kw_match.group(1).strip() if kw_match else "EVA001"
+            if target.lower() in ["飛官", "使用者", "呼號", "機長", "user", "callsign"]:
+                target = clause.split()[-1] if len(clause.split()) > 1 else "EVA001"
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal=f"檢索飛官 {target} 名冊資料",
+                tool_name="search_pilot_user",
+                args={"keyword": target},
+                reason="查詢飛官呼號與執飛資格",
+            ))
+            return steps, False
+
+        # 3. ATC Mentoring eligibility (before ATC status!)
+        mentoring_kw = [
+            "/atc/mentoring", "mentoring", "受訓", "培訓條件", "受訓條件", "培訓資格", "受訓資格",
+            "指導資格", "指導條件", "管制培訓", "航管培訓", "能否受訓", "是否滿足", "申請培訓", "atc 培訓", "帶飛資格"
+        ]
+        if any(k in c_low for k in mentoring_kw) and any(w in c_low for w in ["mentoring", "受訓", "培訓", "指導", "條件", "資格", "滿足", "atc", "帶飛"]):
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal="審查 /atc/mentoring 航管培訓 5 大前置條件",
+                tool_name="query_atc_mentoring_eligibility",
+                args={},
+                reason="檢查航管員導師培訓申請資格",
+            ))
+            return steps, False
+
+        # 4. ATC Rank & Gap Status
+        atc_kw = [
+            "atc rank", "atc 等級", "atc等級", "航管等級", "管制等級", "管制員等級",
+            "atc 時數", "atc時數", "atc 執勤", "管制執勤", "下一個等級", "下一等級",
+            "下一級", "距離下一個", "距離下一級", "升等進度", "晉升進度", "管制架次",
+            "還差多久", "還差多少", "還差", "升下一階", "航管員"
+        ]
+        if any(k in c_low for k in atc_kw) and any(w in c_low for w in ["atc", "航管", "管制", "rank", "等級", "升等", "晉升", "小時", "架次"]):
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal="查詢個人 ATC 航管等級與晉升差距",
+                tool_name="query_atc_status",
+                args={},
+                reason="取得航管員目前等級與距離下一階所需執勤數據",
+            ))
+            return steps, False
+
+        # 5. Live Fleet Overview
+        live_kw = [
+            "/live/overview", "live 模式", "live模式", "機隊總覽", "在線機隊", "在線總覽",
+            "live 總覽", "live總覽", "機隊狀態", "機隊規模", "航機分佈", "在空機隊總覽", "機隊概況"
+        ]
+        if any(k in c_low for k in live_kw):
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal="查詢 /live/overview 機隊即時營運總覽",
+                tool_name="query_live_overview",
+                args={},
+                reason="取得即時機隊規模與在空架數統計",
+            ))
+            return steps, False
+
+        # 6. Codeshare Partners Count
+        codeshare_kw = [
+            "有幾個 codeshare", "有幾個codeshare", "有幾家 codeshare", "有幾家codeshare",
+            "有哪些 codeshare", "有哪些codeshare", "codeshare 夥伴", "codeshare 合作",
+            "聯營夥伴", "聯營合作", "合作夥伴", "星空聯盟夥伴", "codeshare 有哪些"
+        ]
+        if any(k in c_low for k in codeshare_kw):
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal="查詢星空聯盟與 Codeshare 聯營合作夥伴",
+                tool_name="query_codeshare_partners",
+                args={},
+                reason="檢索聯營合作航空公司清單與數量",
+            ))
+            return steps, False
+
+        # 7. Store Catalog (Strictly Read-Only)
+        if any(k in clause for k in ["商城", "商店", "商品目錄", "商品列表", "架上有什麼", "有賣什麼", "我想買", "幫我買"]):
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal="唯讀查詢飛官商城商品目錄",
+                tool_name="query_store_catalog",
+                args={},
+                reason="瀏覽商品目錄與點數餘額 (禁止代理扣款)",
+            ))
+            return steps, False
+
+        # 8. Leaderboard
+        if any(k in c_low for k in ["排行榜", "排行", "榮譽榜", "leaderboard", "榜單", "誰飛最多", "名次", "誰最厲害", "排名"]):
+            cat = "atc" if any(k in c_low for k in ["atc", "管制", "航管", "管制員"]) else "pilot"
+            sort_by = "points"
+            if any(k in clause for k in ["時數", "小時", "時間", "飛行時間"]):
+                sort_by = "flight_time"
+            elif any(k in c_low for k in ["接地", "垂直速度", "落地", "landing"]):
+                sort_by = "landing_rate"
+            elif any(k in c_low for k in ["架次", "航班數", "pirep"]):
+                sort_by = "pireps"
+            elif any(k in c_low for k in ["作業", "次數", "ops"]) and cat == "atc":
+                sort_by = "operations"
+            days = "7" if any(w in clause for w in ["7天", "本週", "一週"]) else ("30" if any(w in clause for w in ["30天", "本月"]) else "all")
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal=f"查詢 CrewCenter {cat.upper()} 榮譽榜 ({sort_by})",
+                tool_name="query_leaderboard",
+                args={"category": cat, "sort_by": sort_by, "days": days},
+                reason="取得最新飛官/航管排行榜數據",
+            ))
+            return steps, False
+
+        # 9. Inventory (Strictly Read-Only)
+        if any(k in c_low for k in ["背包", "我的道具", "我有甚麼道具", "我有什麼道具", "道具庫", "持有道具", "我有幾張券", "包機券", "通行證", "大聲公道具", "inventory"]):
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal="唯讀查詢個人背包與持有道具",
+                tool_name="query_pilot_inventory",
+                args={},
+                reason="查看持有特許卡與道具數量",
+            ))
+            return steps, False
+
+        # 10. Media Gallery
+        if any(k in c_low for k in ["藝廊", "畫廊", "照片", "精選照片", "截圖", "gallery", "機師照片", "投稿"]):
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal="查詢 CrewCenter 影音藝廊精選作品",
+                tool_name="query_media_gallery",
+                args={"limit": 5},
+                reason="取得精選飛行截圖清單",
+            ))
+            return steps, False
+
+        # 11. Live Radar & Aircraft Tracker
+        tracker_kw = [
+            "即時航班", "在空班機", "誰在飛", "雷達", "tracker", "即時班機", "航跡", "radar",
+            "飛機位置", "在線飛機", "飛到哪", "即時位置", "線上飛行", "在線飛行", "在線上飛行",
+            "線上班機", "在空飛機", "目前在線", "在線上", "在線上的", "誰在線上", "在空中"
+        ]
+        is_tracker = (
+            any(k in c_low for k in tracker_kw)
+            or (any(p in clause for p in ["在線", "線上", "在空", "空中"]) and any(a in clause for a in ["飛行", "班機", "航班", "長榮", "飛機", "執飛"]))
+            or ("誰在" in clause and ("飛" in clause or "空中" in clause))
+        )
+        if is_tracker:
+            cs_match = re.search(r'(EVA\s*\d+|BR\s*\d+)', clause, re.IGNORECASE)
+            target_cs = cs_match.group(1).replace(" ", "").upper() if cs_match else None
+            clause_icaos = self.extract_icaos(clause)
+            target_icao = clause_icaos[0] if clause_icaos else None
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal="追蹤即時航跡雷達與線上在空班機",
+                tool_name="query_live_radar_and_tracker",
+                args={"callsign": target_cs, "icao": target_icao},
+                reason="查詢即時線上執飛航機狀態",
+            ))
+            return steps, False
+
+        # 12. PIREP History & Active Dispatch
+        if any(k in c_low for k in ["飛行紀錄", "飛行報告", "pirep", "歷史飛行", "最近執飛", "上次降落", "接地紀錄", "最近飛了什麼"]) and ".csv" not in c_low and "黑盒子" not in clause:
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal="查詢個人歷史飛行報告 (PIREP)",
+                tool_name="query_pilot_pireps",
+                args={"limit": 5},
+                reason="取得近期完飛航段與落地率紀錄",
+            ))
+            return steps, False
+
+        if any(k in clause for k in ["當前簽派", "目前簽派", "現在簽派", "我的簽派", "有沒有簽派", "放行單狀態", "目前的簽派"]):
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal="查詢當前有效簽派放行單狀態",
+                tool_name="query_active_dispatch",
+                args={},
+                reason="確認目前 Active Dispatch 狀態",
+            ))
+            return steps, False
+
+        # 13. Telemetry CSV Blackbox Audit & Uploaded File Recognition
+        detected_file = self.extract_any_file_path(clause)
+        has_file_audit_cue = any(k in clause for k in ["黑盒子", "遙測", "飛行紀錄審核", "黑盒子紀錄", "審核", "評分", "審查", "驗證", "檢查檔案", "這個檔案", "這份檔案", "上傳的檔案"])
+        if detected_file or ".csv" in c_low or has_file_audit_cue:
+            # Avoid stealing pure weather/route/mentoring/pilot queries that merely contain "檢查" without a file
+            if detected_file or ".csv" in c_low or any(k in clause for k in ["黑盒子", "遙測", "飛行紀錄審核", "黑盒子紀錄", "審核", "評分", "審查", "檔案"]):
+                csv_target = detected_file or self.extract_csv_path(clause) or (
+                    memory.working_memory.last_csv_path if memory and memory.working_memory.last_csv_path else ""
+                )
+                ac_type = self.extract_aircraft(clause) or "B78X"
+                steps.append(PlanStep(
+                    step_id=next_step_id,
+                    sub_goal=f"驗證與審查飛行遙測檔案 ({csv_target or '未指定檔案'})",
+                    tool_name="analyze_flight_telemetry",
+                    args={"file_path": csv_target, "aircraft_type": ac_type},
+                    reason="先辨識檔案格式、欄位與物理數據正確性，通過後再執行確定性 Pandas 時序審查",
+                ))
+                return steps, False
+
+        # 14. Route Recommendations (ROTW / Codeshare / Popular / Long / Short / Cargo)
+        route_rec_kw = [
+            "推薦航線", "推薦航班", "推薦班次", "推薦幾條", "推薦個航線", "有什麼航線", "有什麼航班",
+            "codeshare 航線", "codeshare航線", "聯營航線", "聯營航班",
+            "ana 航線", "全日空航線", "星空聯盟航線", "聯合航空航線", "新航航線", "新加坡航空航線",
+            "長程航線", "短程航線", "熱門航線", "推薦想飛", "想飛哪", "不知道飛哪",
+            "rotw", "每週精選", "當週精選", "加倍航線", "雙倍航線", "雙倍哩程",
+        ]
+        has_airport_pair = len(self.extract_icaos(clause)) >= 2
+        is_calendar_rotw_only = ("rotw" in c_low and "活動" in c_low and "航線" not in c_low and "推薦" not in c_low and "雙倍" not in c_low)
+        if any(k in c_low for k in route_rec_kw) and not has_airport_pair and not is_calendar_rotw_only and not any(d in clause for d in ["簽派 BR", "簽派BR", "直接簽派"]):
+            cat = None
+            al = None
+            if any(w in c_low for w in ["rotw", "每週精選", "當週精選", "雙倍", "加倍"]):
+                cat = "rotw"
+            elif "ana" in c_low or "全日空" in c_low:
+                al = "ANA"
+            elif "ua" in c_low or "united" in c_low or "聯合" in c_low:
+                al = "United"
+            elif "sq" in c_low or "新加坡" in c_low or "新航" in c_low:
+                al = "Singapore Airlines"
+            elif "codeshare" in c_low or "聯營" in c_low:
+                cat = "codeshare"
+            elif "長程" in c_low or "跨洋" in c_low:
+                cat = "long"
+            elif "短程" in c_low or "區域" in c_low:
+                cat = "short"
+            elif "貨機" in c_low or "貨運" in c_low:
+                cat = "cargo"
+            else:
+                cat = "popular"
+
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal="檢索精選推薦航線與 ROTW / Codeshare 航網",
+                tool_name="recommend_routes_and_codeshares",
+                args={"category": cat, "airline": al},
+                reason=f"推薦符合條件 ({cat or al}) 之航線清單",
+            ))
+            return steps, False
+
+        # 15. Calendar & Events (non-ROTW-route queries)
+        if any(k in c_low for k in ["行事曆", "官方活動", "大聯飛", "近期活動", "日程", "calendar", "活動列表", "有什麼活動"]) or (
+            "活動" in c_low and any(w in c_low for w in ["近期", "有沒有", "rotw", "最新", "本週", "本月"])
+        ):
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal="查詢 CrewCenter 官方活動行事曆與大聯飛",
+                tool_name="query_calendar_events",
+                args={"limit": 5, "include_rotw": True},
+                reason="取得官方近期活動日程與 ROTW 資訊",
+            ))
+            return steps, False
+
+        # 16. Direct Flight Dispatch by Flight Number (e.g., 簽派 BR3, 幫我簽派 BR184)
+        flt_num = self.extract_flight_number(clause)
+        if not flt_num and any(p in clause for p in ["這班", "那班", "剛才那班", "它", "該航班"]):
+            flt_num = self.extract_flight_number(full_text) or (
+                memory.working_memory.last_flight_number if memory else None
+            )
+
+        dispatch_kws = ["簽派", "派飛", "dispatch", "執飛"]
+        has_dispatch_intent = (
+            any(w in c_low for w in dispatch_kws)
+            or (flt_num and any(w in clause for w in ["想飛", "想要飛", "幫我開", "安排"]))
+        )
+        is_dispatch_negated = is_negated_intent(clause, dispatch_kws + ["開", "飛", "放行"]) or is_negative_rejection(clause)
+        is_flt_info_question = any(q in clause for q in ["推薦", "檢查", "有哪些", "飛哪", "在哪", "是什麼", "資訊", "資料", "查詢", "查", "什麼機型", "飛什麼", "幾點", "多久", "問"])
+
+        if flt_num and has_dispatch_intent and not is_dispatch_negated and not is_flt_info_question:
+            s1 = PlanStep(
+                step_id=next_step_id,
+                sub_goal=f"查詢航班 {flt_num} 之標準航網起訖與機型",
+                tool_name="query_flight_route_by_number",
+                args={"flight_number": flt_num},
+                reason=f"先驗證 {flt_num} 真實航網起降場站，避免錯誤簽派",
+            )
+            s2 = PlanStep(
+                step_id=next_step_id + 1,
+                sub_goal=f"生成 {flt_num} 正式 SimBrief / CrewCenter 簽派放行單",
+                tool_name="generate_dispatch",
+                args={"flight_number": flt_num, "_from_step": s1.step_id},
+                depends_on=[s1.step_id],
+                reason=f"依據 {flt_num} 航網資料建立簽派放行單",
+            )
+            steps.extend([s1, s2])
+            return steps, False
+
+        # 17. Query Specific Flight Route Info by Number (e.g., 查詢 BR3, BR184 飛哪裡/用什麼機型, or bare BR99999999)
+        if flt_num and (
+            is_flt_info_question
+            or any(w in clause for w in ["航線", "航班", "班機", "班號", "有嗎", "存在", "飛哪", "去哪"])
+            or re.fullmatch(r'(?:查詢|查|請問|有|有沒有|確認)?\s*(?:航班|班次|航線)?\s*' + re.escape(flt_num) + r'\s*(?:嗎|呢|\?|？)?', clause.strip(), re.IGNORECASE)
+        ):
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal=f"查詢航班 {flt_num} 詳細航線與指派機型",
+                tool_name="query_flight_route_by_number",
+                args={"flight_number": flt_num},
+                reason=f"檢索 {flt_num} 航線起訖與預估時間",
+            ))
+            return steps, False
+
+        # 18. Aviation SOP / Regulations / Exam RAG
+        rag_kw = [
+            "sop", "手冊", "規定", "規章", "條款", "規範", "準則", "標準",
+            "啟動順序", "發動機啟動", "引擎啟動", "start sequence",
+            "速限", "滑行速限", "taxi speed",
+            "考核", "實作", "檢定", "一票否決", "扣分", "exam", "checkride",
+            "機隊預約", "預約上限", "墜機", "通報", "事故", "wait landing", "冷卻期", "通聯",
+            "注意什麼", "注意事項", "限制",
+        ]
+        # Avoid falsely capturing pure weather ("風向風險") as RAG unless SOP/rule/limit/exam words appear
+        is_pure_wx_risk = any(w in clause for w in ["天氣", "metar", "側風", "風向", "風速", "吹什麼風"]) and not any(
+            rk in c_low for rk in ["sop", "手冊", "規章", "規定", "條款", "啟動", "速限", "考核", "一票否決", "墜機", "通報", "扣分", "預約", "標準"]
+        )
+        if any(k in c_low for k in rag_kw) and not is_pure_wx_risk:
+            steps.append(PlanStep(
+                step_id=next_step_id,
+                sub_goal="檢索長榮虛擬航空官方 SOP / LIVE / 術科考核規章 (RAG)",
+                tool_name="query_flight_sop_and_regulations",
+                args={"query": clause},
+                reason="依據官方規章提供精確出處與數值條款",
+            ))
+            return steps, False
+
+        # 19. Route Planning + Optional Destination Weather Chain (e.g., RCTP -> RJAA, or RCSS -> RCKH A321)
+        has_route_verb = any(w in c_low for w in ["飛往", "前往", "航線", "航班", "班機", "班次", "推薦", "執飛", "簽派", "預計開", "開"])
+        clause_icaos = self.extract_icaos(clause)
+        asks_weather_too = any(w in c_low for w in ["天氣", "metar", "側風", "風向", "風速", "吹什麼風", "能落地", "適航", "風險"])
+        is_route_negated = is_negated_intent(clause, ["簽派", "派飛", "dispatch", "執飛"]) and not any(
+            q in clause for q in ["推薦", "查", "有哪些", "班次"]
+        )
+
+        has_mem_route = bool(memory and memory.working_memory.last_dep_icao and memory.working_memory.last_arr_icao)
+        if not is_route_negated and not flt_num and (
+            (has_route_verb and (len(clause_icaos) >= 2 or "飛往" in clause or "前往" in clause or "預計開" in clause or ("簽派" in clause and (len(clause_icaos) >= 1 or has_mem_route))))
+            or (len(clause_icaos) >= 2 and not asks_weather_too)
+        ):
+            dep, arr = self._resolve_dep_arr(clause, global_icaos, memory)
+            ac_type = self.extract_aircraft(clause)
+            s_route = PlanStep(
+                step_id=next_step_id,
+                sub_goal=f"檢索 {dep} -> {arr} 航網可用航班",
+                tool_name="query_virtual_routes",
+                args={"dep_icao": dep, "arr_icao": arr, "aircraft_type": ac_type},
+                reason=f"查詢 {dep} 往 {arr} 之長榮虛擬航網班次",
+            )
+            steps.append(s_route)
+
+            # Check if this clause also asks for destination weather (cohesive HITL dispatch planning)
+            if asks_weather_too or "預計" in clause or "目前在" in clause:
+                runways = self.extract_runways(clause)
+                target_rwy = runways[0][1] if runways else DEFAULT_RUNWAYS.get(arr, "16R")
+                s_wx = PlanStep(
+                    step_id=next_step_id + 1,
+                    sub_goal=f"查詢目的地 {arr} 即時 METAR 與 {target_rwy} 跑道側風",
+                    tool_name="fetch_aviation_weather",
+                    args={"icao": arr, "runway": target_rwy},
+                    reason=f"評估目的地 {arr} 進場風向風險與側風安全",
+                )
+                steps.append(s_wx)
+                sets_pending = True
+
+            return steps, sets_pending
+
+        # 20. Pure or Paraphrased Aviation Weather / Wind / Runway Query
+        weather_kw = [
+            "天氣", "metar", "風向", "側風", "逆風", "順風", "風速", "陣風", "能見度",
+            "吹什麼風", "什麼風", "能落地嗎", "適合落地", "適合降落", "可以降落", "適航嗎",
+            "天氣報告", "氣象", "風況",
+        ]
+        runways_in_c = self.extract_runways(clause)
+        if any(k in c_low for k in weather_kw) or (runways_in_c and any(w in clause for w in ["換成", "改用", "那", "再算", "呢", "看"])):
+            wx_steps = self._plan_weather_for_clause(clause, full_text, memory, next_step_id)
+            return wx_steps, False
+
+        return [], False
+
+    def _parse_llm_steps_json(self, raw_text: str, start_id: int = 1, max_items: int = 5) -> Optional[List[PlanStep]]:
+        raw = (raw_text or "").strip()
+        if not raw or raw.startswith("⚠️"):
+            return None
+        json_match = re.search(r'\{[\s\S]*\}', raw)
+        if not json_match:
+            return None
+        try:
+            parsed = json.loads(json_match.group(0))
+            raw_steps = parsed.get("steps", [])
+            if not isinstance(raw_steps, list):
+                return None
+            validated: List[PlanStep] = []
+            for item in raw_steps[:max_items]:
+                if not isinstance(item, dict):
+                    continue
+                t_name = item.get("tool")
+                if t_name in TOOL_REGISTRY:
+                    t_args = item.get("args") if isinstance(item.get("args"), dict) else {}
+                    validated.append(PlanStep(
+                        step_id=start_id + len(validated),
+                        sub_goal=str(item.get("sub_goal") or f"執行 {t_name}"),
+                        tool_name=t_name,
+                        args=t_args,
+                        reason="LLM 語意任務拆解規劃",
+                    ))
+            return validated
+        except Exception:
+            return None
+
+    def _llm_generate_plan(
+        self,
+        user_text: str,
+        llm_provider: Any,
+        memory: Optional[AgentMemory]
+    ) -> Optional[List[PlanStep]]:
+        """
+        Uses online LLM to decompose complex/ambiguous queries into structured JSON tool steps.
+        Strictly validates tool names against TOOL_REGISTRY.
+        """
+        if not llm_provider or not llm_provider.is_available() or getattr(llm_provider, "provider_name", "offline") == "offline":
+            return None
+
+        catalog_str = "\n".join(
+            f"- {item['name']}({', '.join(item['args'])}): {item['desc']}"
+            for item in TOOL_CATALOG_SCHEMA
+        )
+        wm_ctx = memory.working_memory.to_context_summary() if memory else "無"
+        prompt = (
+            f"你是 BRVA Agent 任務規劃器 (Task Planner)。請分析機長輸入，拆解為 1 至 4 個工具呼叫步驟，並只輸出合法 JSON。\n"
+            f"【目前 Working Memory】：{wm_ctx}\n"
+            f"【可用工具清單】：\n{catalog_str}\n\n"
+            f"【機長輸入】：{user_text}\n\n"
+            f"請只回傳 JSON 陣列或物件，格式如下：\n"
+            f'{{"steps": [{{"tool": "工具名稱", "args": {{}}, "sub_goal": "簡短子目標說明"}}]}}\n'
+            f"若不需要任何工具（例如純閒聊），請回傳 {{\"steps\": []}}。"
+        )
+        try:
+            resp = llm_provider.generate(prompt=prompt)
+            return self._parse_llm_steps_json(resp.content, start_id=1, max_items=5)
+        except Exception:
+            return None
+
+    def llm_followup_plan(
+        self,
+        user_text: str,
+        unmapped_clauses: List[str],
+        executed_summaries: List[str],
+        llm_provider: Any,
+        start_step_id: int = 1,
+    ) -> List[PlanStep]:
+        """
+        Observation-driven iterative cross-tool planner for online LLMs:
+        Given already-executed tool observations and unmapped sub-clauses, proposes
+        validated follow-up tool calls (or empty list if task is already complete).
+        """
+        if not unmapped_clauses or not llm_provider or not llm_provider.is_available() or getattr(llm_provider, "provider_name", "offline") == "offline":
+            return []
+
+        catalog_str = "\n".join(
+            f"- {item['name']}({', '.join(item['args'])}): {item['desc']}"
+            for item in TOOL_CATALOG_SCHEMA
+        )
+        obs_str = "\n".join(f"- {s}" for s in executed_summaries) if executed_summaries else "無"
+        prompt = (
+            f"你是 BRVA Agent 跨工具接續規劃器 (Cross-Tool Follow-up Planner)。\n"
+            f"【原始機長請求】：{user_text}\n"
+            f"【尚未處理的子需求】：{', '.join(unmapped_clauses)}\n"
+            f"【已執行工具觀察結果】：\n{obs_str}\n\n"
+            f"【可用工具清單】：\n{catalog_str}\n\n"
+            f"請根據已取得的觀察結果，判斷是否還需要呼叫額外工具以滿足未處理的子需求。\n"
+            f"若需要，請輸出 JSON：{{\"steps\": [{{\"tool\": \"工具名稱\", \"args\": {{}}, \"sub_goal\": \"子目標\"}}]}}\n"
+            f"若已足夠回答全部請求，請回傳 {{\"steps\": []}}。"
+        )
+        try:
+            resp = llm_provider.generate(prompt=prompt)
+            return self._parse_llm_steps_json(resp.content, start_id=start_step_id, max_items=3) or []
+        except Exception:
+            return []
+
+    def build_plan(
+        self,
+        user_text: str,
+        memory: Optional[AgentMemory] = None,
+        llm_provider: Optional[Any] = None,
+    ) -> ExecutionPlan:
+        """
+        Builds a structured multi-step ExecutionPlan from user_text.
+        Combines deterministic multi-clause semantic decomposition with optional
+        LLM hybrid planning for unmapped/ambiguous intents.
+        """
+        clauses = self.split_clauses(user_text)
+        global_icaos = self.extract_icaos(user_text)
+        all_steps: List[PlanStep] = []
+        requires_hitl_pending = False
+        unmapped_clauses: List[str] = []
+        llm_calls_used = 0
+        planning_mode = "semantic_decomposer"
+
+        for clause in clauses:
+            c_steps, c_pending = self._plan_single_clause(
+                clause=clause,
+                full_text=user_text,
+                memory=memory,
+                next_step_id=len(all_steps) + 1,
+                global_icaos=global_icaos,
+            )
+            if c_steps:
+                all_steps.extend(c_steps)
+                if c_pending:
+                    requires_hitl_pending = True
+            else:
+                unmapped_clauses.append(clause)
+
+        # If no deterministic steps found (or ambiguous phrasing) and online LLM is available, try LLM planner
+        if not all_steps and llm_provider and llm_provider.is_available() and getattr(llm_provider, "provider_name", "offline") != "offline":
+            llm_steps = self._llm_generate_plan(user_text, llm_provider, memory)
+            llm_calls_used += 1
+            if llm_steps:
+                all_steps = llm_steps
+                planning_mode = "llm_hybrid"
+
+        # Deduplicate identical (tool_name, canonical_args) steps while preserving order
+        deduped: List[PlanStep] = []
+        seen_sigs = set()
+        for step in all_steps:
+            sig = (step.tool_name, json.dumps(step.args, sort_keys=True, ensure_ascii=False))
+            if sig not in seen_sigs:
+                seen_sigs.add(sig)
+                step.step_id = len(deduped) + 1
+                deduped.append(step)
+
+        # Enable HITL pending dispatch if route+weather planning ran for a single route planning turn
+        tool_names = [s.tool_name for s in deduped]
+        if "query_virtual_routes" in tool_names and "fetch_aviation_weather" in tool_names and "generate_dispatch" not in tool_names:
+            requires_hitl_pending = True
+
+        notes: List[str] = []
+        if unmapped_clauses and deduped:
+            notes.append(f"尚有未映射子句：{', '.join(unmapped_clauses)}")
+
+        return ExecutionPlan(
+            user_query=user_text,
+            clauses=clauses,
+            steps=deduped,
+            planning_mode=planning_mode,
+            requires_hitl_pending=requires_hitl_pending,
+            llm_calls_used=llm_calls_used,
+            notes=notes,
+            unmapped_clauses=unmapped_clauses,
+        )

@@ -1,9 +1,10 @@
 import unittest
+from unittest.mock import patch
 from src.agent import AeroAgent
 from src.memory import AgentMemory
 from src.context import UserContext
 from src.llm import OfflineRuleProvider
-from src.tools.route_tool import find_route_by_flight_number, query_flight_route_by_number
+from src.tools.route_tool import find_route_by_flight_number, query_flight_route_by_number, query_virtual_routes
 from src.tools.crewcenter_codeshare_tool import recommend_routes_and_codeshares
 
 class TestRouteAndROTW(unittest.TestCase):
@@ -118,6 +119,63 @@ class TestRouteAndROTW(unittest.TestCase):
         self.assertIn("2.0x", resp)
         tool_names = [s.get("tool") for s in trace if s.get("type") == "tool_call"]
         self.assertIn("recommend_routes_and_codeshares", tool_names)
+
+    def test_agent_long_nonexistent_flight_br99999999_no_fallback(self):
+        """5+ digit unknown flights like BR99999999 must report NOT_FOUND, never fallback to RCTP->RJAA."""
+        for prompt in ["幫我簽派 BR99999999", "查詢 BR99999999", "BR99999999 飛哪裡", "BR99999999"]:
+            ag = AeroAgent(memory=AgentMemory(), llm_provider=OfflineRuleProvider(), enable_enhancements=True)
+            resp, trace = ag.run(prompt, user_context=self.auth_user, return_trace=True)
+            tool_names = [s.get("tool") for s in trace if s.get("type") == "tool_call"]
+            self.assertIn("query_flight_route_by_number", tool_names, f"Missing lookup for: {prompt}")
+            self.assertNotIn("generate_dispatch", tool_names)
+            self.assertNotIn("query_virtual_routes", tool_names)
+            self.assertIn("BR99999999", resp)
+            self.assertTrue("查無航班" in resp or "未找到航班" in resp)
+
+    @patch("src.tools.route_tool.backend_client.get")
+    def test_live_api_exact_flight_br99_prioritized_over_codeshare_and_suffix(self, mock_get):
+        """When live /api/routes returns BR99 among NH99/BR990, exact BR99 and formatted flightTime win."""
+        mock_get.return_value = {
+            "data": [
+                {"routeNumber": "NH99", "departureICAO": "RJTT", "arrivalICAO": "VHHH", "aircraft": ["A321"], "estFlightTime": 250},
+                {"routeNumber": "BR99", "departureICAO": "RCTP", "arrivalICAO": "EGLL", "aircraft": ["B789", "B78X"], "estFlightTime": 810, "flightTime": "13h 30m"},
+                {"routeNumber": "BR990", "departureICAO": "RCTP", "arrivalICAO": "VHHH", "aircraft": ["A321"], "estFlightTime": 110},
+            ]
+        }
+        route = find_route_by_flight_number("BR99")
+        self.assertIsNotNone(route)
+        self.assertEqual(route["flight_number"], "BR99")
+        self.assertEqual(route["dep"], "RCTP")
+        self.assertEqual(route["arr"], "EGLL")
+        self.assertEqual(route["flight_time"], "13h 30m")
+        self.assertEqual(route["source"], "backend_api")
+
+        with patch("requests.post") as mock_post:
+            mock_post.return_value.status_code = 200
+            mock_post.return_value.json.return_value = {
+                "success": True,
+                "data": {"general": {"route": "RCTP EGLL", "initial_altitude": "38000"}, "fuel": {"plan_ramp": 95000}},
+            }
+            resp, trace = self.agent.run("幫我簽派 BR99", user_context=self.auth_user, return_trace=True)
+            dispatch_calls = [s for s in trace if s.get("type") == "tool_call" and s.get("tool") == "generate_dispatch"]
+            self.assertEqual(len(dispatch_calls), 1)
+            self.assertEqual(dispatch_calls[0]["args"]["dep_icao"], "RCTP")
+            self.assertEqual(dispatch_calls[0]["args"]["arr_icao"], "EGLL")
+            self.assertEqual(dispatch_calls[0]["args"]["aircraft_type"], "B789")
+            self.assertIn("EGLL", resp)
+
+    def test_multi_aircraft_route_br95_normalizes_primary_icao_and_honors_filter(self):
+        """BR95 ('B789/B78X') extracts clean primary ICAO 'B789', and query_virtual_routes honors aircraft filter."""
+        with patch("src.tools.route_tool.backend_client.get", return_value=None):
+            empty_a321 = query_virtual_routes("RCTP", "RJAA", aircraft_type="A321")
+            self.assertEqual(empty_a321, [])
+
+        resp, trace = self.agent.run("幫我簽派 BR95", user_context=self.auth_user, return_trace=True)
+        dispatch_calls = [s for s in trace if s.get("type") == "tool_call" and s.get("tool") == "generate_dispatch"]
+        self.assertEqual(len(dispatch_calls), 1)
+        self.assertEqual(dispatch_calls[0]["args"]["dep_icao"], "RCTP")
+        self.assertEqual(dispatch_calls[0]["args"]["arr_icao"], "LIMC")
+        self.assertEqual(dispatch_calls[0]["args"]["aircraft_type"], "B789")
 
 if __name__ == "__main__":
     unittest.main()

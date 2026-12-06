@@ -1,8 +1,10 @@
 import os
+import re
 import time
 import html
 import json
 import inspect
+from pathlib import Path
 from typing import Optional, Dict, Any, List
 import streamlit as st
 
@@ -48,6 +50,59 @@ from src.config import (
     SUPPORTED_OLLAMA_MODELS,
 )
 from src.llm import get_llm_provider
+from src.tools.telemetry_tool import validate_telemetry_file
+
+MAX_UPLOAD_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB safety cap
+
+
+def _get_upload_dir() -> Path:
+    """Return the workspace upload directory for telemetry files (lazy creation)."""
+    return Path(config.DATA_DIR) / "uploads"
+
+
+def _sanitize_upload_filename(raw_name: str) -> str:
+    """Sanitize uploaded filename to a single safe basename with no path traversal."""
+    base = Path(str(raw_name or "uploaded_file")).name
+    cleaned = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]", "_", base).strip("._")
+    if not cleaned:
+        cleaned = "uploaded_file"
+    return cleaned[:120]
+
+
+def _save_uploaded_telemetry_file(uploaded_file) -> Path:
+    """Persist a Streamlit UploadedFile safely under BRVA_Agent/data/uploads/."""
+    raw_bytes = uploaded_file.getvalue() if hasattr(uploaded_file, "getvalue") else uploaded_file.read()
+    if len(raw_bytes) > MAX_UPLOAD_SIZE_BYTES:
+        raise ValueError(f"檔案大小超過上限 ({MAX_UPLOAD_SIZE_BYTES // (1024 * 1024)} MB)。")
+
+    upload_dir = _get_upload_dir()
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = _sanitize_upload_filename(getattr(uploaded_file, "name", "uploaded.csv"))
+    target_path = upload_dir / safe_name
+    target_path.write_bytes(raw_bytes)
+    return target_path
+
+
+def _describe_upload_precheck(val_res: Dict[str, Any]) -> tuple[str, str]:
+    """Map validate_telemetry_file() result to (level, message) for UI preview."""
+    if val_res.get("is_valid_telemetry"):
+        phases = ", ".join(val_res.get("phases_detected", [])) or "N/A"
+        return (
+            "success",
+            f"✅ 已辨識為有效飛行遙測 CSV（{val_res.get('row_count', 0)} 筆，Phase: {phases}）",
+        )
+    status = val_res.get("status", "")
+    if status == "INSUFFICIENT_DATA":
+        missing = ", ".join(val_res.get("missing_fields", [])) or "關鍵階段/欄位"
+        return (
+            "warning",
+            f"⚠️ 檔案格式為 CSV，但遙測資料不足（缺少：{missing}）。送交 Agent 後將誠實拒審。",
+        )
+    err = val_res.get("error", "非標準飛行遙測黑盒子 CSV 檔案")
+    return (
+        "error",
+        f"❌ 已辨識為無效/非遙測檔案 [{status}]：{err}。送交 Agent 後將會明確拒絕審查並說明原因。",
+    )
 
 # Official Test Pilot Delegation Token (Loaded dynamically from sercet.txt or environment)
 OFFICIAL_TEST_TOKEN = config.OFFICIAL_TEST_TOKEN or os.getenv("OFFICIAL_TEST_TOKEN", "")
@@ -500,6 +555,48 @@ with st.sidebar:
         if st.button("🚨 遙測黑盒子違規檢驗 (滑行超速 + 硬著陸)", width="stretch"):
             st.session_state.prompt_input = "請幫我審核 sample_flight_fail.csv 飛行黑盒子紀錄。"
 
+        st.divider()
+        st.caption("📥 下載測試用黑盒子 CSV 範例")
+        sample_specs = [
+            ("⬇️ 合格範例 (sample_flight_pass.csv)", "sample_flight_pass.csv"),
+            ("⬇️ 違規範例 (sample_flight_fail.csv)", "sample_flight_fail.csv"),
+            ("⬇️ 缺漏範例 (sample_flight_incomplete.csv)", "sample_flight_incomplete.csv"),
+        ]
+        for label, fname in sample_specs:
+            sample_path = Path(config.DATA_DIR) / fname
+            if sample_path.exists():
+                st.download_button(
+                    label=label,
+                    data=sample_path.read_bytes(),
+                    file_name=fname,
+                    mime="text/csv",
+                    key=f"dl_{fname}",
+                    width="stretch",
+                )
+
+        st.divider()
+        st.caption("📤 上傳檔案交由 Agent 辨識與審查")
+        uploaded_sidebar_file = st.file_uploader(
+            "拖曳或選擇檔案 (支援測試錯誤/偽裝檔以驗證防呆辨識)",
+            type=None,
+            key="sidebar_telemetry_uploader",
+        )
+        if uploaded_sidebar_file is not None:
+            try:
+                saved_sidebar_path = _save_uploaded_telemetry_file(uploaded_sidebar_file)
+                precheck = validate_telemetry_file(str(saved_sidebar_path))
+                level, msg = _describe_upload_precheck(precheck)
+                if level == "success":
+                    st.success(msg)
+                elif level == "warning":
+                    st.warning(msg)
+                else:
+                    st.error(msg)
+                if st.button("📊 送交 BRVA Agent 辨識與審查", key="submit_sidebar_upload", width="stretch"):
+                    st.session_state.prompt_input = f"請幫我驗證並審查這個上傳檔案：{saved_sidebar_path}"
+            except Exception as exc:
+                st.error(f"❌ 檔案處理失敗：{exc}")
+
     with tab_pilot:
         if st.button("💰 查詢個人時數點數與飛官檔案", width="stretch"):
             st.session_state.prompt_input = "幫我查我的點數與個人檔案"
@@ -862,7 +959,43 @@ for msg in st.session_state.messages:
 
 # User input box
 default_prompt = getattr(st.session_state, "prompt_input", "")
-user_prompt = st.chat_input("請輸入您的飛行簽派需求或遙測檔案路徑...") or default_prompt
+_chat_input_supports_file = "accept_file" in inspect.signature(st.chat_input).parameters
+if _chat_input_supports_file:
+    chat_val = st.chat_input(
+        "請輸入您的飛行簽派需求，或直接拖曳遙測檔案到此...",
+        accept_file=True,
+    )
+else:
+    chat_val = st.chat_input("請輸入您的飛行簽派需求或遙測檔案路徑...")
+
+user_prompt = ""
+if chat_val is not None:
+    if isinstance(chat_val, str):
+        user_prompt = chat_val.strip()
+    else:
+        raw_text = (getattr(chat_val, "text", "") or "").strip()
+        uploaded_files = list(getattr(chat_val, "files", None) or [])
+        if uploaded_files:
+            saved_paths: List[str] = []
+            upload_errors: List[str] = []
+            for uf in uploaded_files:
+                try:
+                    saved_paths.append(str(_save_uploaded_telemetry_file(uf)))
+                except Exception as exc:
+                    upload_errors.append(f"{getattr(uf, 'name', 'file')}: {exc}")
+            if upload_errors and not saved_paths:
+                st.error("❌ 檔案上傳失敗：" + "; ".join(upload_errors))
+            elif saved_paths:
+                file_clause = f"請幫我驗證並審查這個上傳檔案：{saved_paths[0]}"
+                if len(saved_paths) > 1:
+                    extras = "、".join(saved_paths[1:])
+                    file_clause += f"（另附上傳檔案：{extras}，目前單次以第一份為主）"
+                user_prompt = f"{raw_text}\n{file_clause}".strip() if raw_text else file_clause
+        else:
+            user_prompt = raw_text
+
+if not user_prompt and default_prompt:
+    user_prompt = default_prompt
 
 if user_prompt:
     if hasattr(st.session_state, "prompt_input"):

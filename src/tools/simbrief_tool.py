@@ -29,6 +29,37 @@ class DispatchOutput(BaseModel):
 
 SimbriefOutput = DispatchOutput
 
+
+def _is_write_success(resp: Optional[Dict[str, Any]]) -> bool:
+    """Verifies that a backend write POST actually succeeded (HTTP 2xx and not success=False/error)."""
+    if not isinstance(resp, dict) or not resp:
+        return False
+    status_code = resp.get("_status_code")
+    if isinstance(status_code, int) and status_code >= 400:
+        return False
+    if resp.get("success") is False:
+        return False
+    if resp.get("error") and not resp.get("success"):
+        return False
+    return True
+
+
+def _extract_write_error(resp: Optional[Dict[str, Any]]) -> str:
+    if not isinstance(resp, dict):
+        return "簽派中心連線逾時或無回應"
+    code = resp.get("_status_code")
+    msg = resp.get("error") or resp.get("message") or "資料庫寫入失敗"
+    return f"HTTP {code}: {msg}" if code else str(msg)
+
+def _extract_primary_aircraft(ac_raw: Optional[str]) -> str:
+    """Extracts a single primary ICAO aircraft code from values like 'B789/B78X' or 'B789, B78X'."""
+    raw = (ac_raw or "").strip().upper()
+    if not raw:
+        return ""
+    first = re.split(r"[,/|]+", raw)[0].strip()
+    return first or raw
+
+
 def generate_dispatch(
     flight_number: str,
     aircraft_type: Optional[str] = None,
@@ -46,12 +77,13 @@ def generate_dispatch(
     clean_flt = (flight_number or "").strip().upper()
     clean_dep = (dep_icao or kwargs.get("dept") or kwargs.get("dep") or "").strip().upper()
     clean_arr = (arr_icao or kwargs.get("dest") or kwargs.get("arr") or "").strip().upper()
-    clean_type = (aircraft_type or kwargs.get("type") or "").strip().upper()
+    clean_type = _extract_primary_aircraft(aircraft_type or kwargs.get("type"))
 
     # 0. Intelligent Auto-Resolution from Route Timetable / Database
     route_info = None
     try:
-        from src.tools.route_tool import find_route_by_flight_number
+        from src.tools.route_tool import find_route_by_flight_number, normalize_flight_number_str
+        clean_flt = normalize_flight_number_str(clean_flt) or clean_flt
         route_info = find_route_by_flight_number(clean_flt)
         if route_info:
             if not clean_dep:
@@ -59,7 +91,8 @@ def generate_dispatch(
             if not clean_arr:
                 clean_arr = (route_info.get("arr") or "").strip().upper()
             if not clean_type or clean_type == "B78X":
-                clean_type = (route_info.get("aircraft") or clean_type or "B78X").strip().upper()
+                resolved_ac = _extract_primary_aircraft(route_info.get("aircraft"))
+                clean_type = resolved_ac or clean_type or "B78X"
     except Exception as e:
         print(f"[simbrief_tool] Route auto-resolution warning: {e}")
 
@@ -155,6 +188,8 @@ def generate_dispatch(
             pilot_display = raw_cs
         else:
             pilot_display = raw_user or config.TEST_PILOT_USERNAME or "Pilot"
+
+        active_write_ok = _is_write_success(active_res)
 
         # Case 1: SimBrief OFP plan was generated successfully
         if simbrief_linked and ofp_data:
@@ -315,6 +350,38 @@ def generate_dispatch(
                 }
             }
 
+            if not active_write_ok:
+                write_err = _extract_write_error(active_res)
+                fail_summary = (
+                    f"⚠️ **【寫入失敗：SimBrief OFP 已計算，但 CrewCenter 簽派登錄未寫入】**\n"
+                    f"為您計算完成 **{clean_flt}**（`{clean_dep}` ➔ `{clean_arr}`）之 SimBrief 飛行計畫，"
+                    f"但同步寫入 BRVA 簽派中心資料庫失敗（原因：`{write_err}`）。\n\n"
+                    f"❌ **目前狀態**：Active Dispatch **尚未登錄成功**，請確認權限或至 CrewCenter 派遣中心重試。"
+                )
+                return {
+                    "status": "DISPATCH_WRITE_FAILED",
+                    "flight_number": clean_flt,
+                    "dep_icao": clean_dep,
+                    "arr_icao": clean_arr,
+                    "aircraft_type": clean_type,
+                    "route": route_str,
+                    "cruise_alt": cruise_alt,
+                    "cruise_altitude": cruise_alt,
+                    "block_fuel_kgs": plan_ramp,
+                    "est_flight_time": est_time_str,
+                    "estimated_flight_time": est_time_str,
+                    "alternate_airport": alternate_icao,
+                    "ofp_url": ofp_url,
+                    "pdf_url": pdf_url,
+                    "map_url": route_map_url,
+                    "simbrief_linked": True,
+                    "active_dispatch_written": False,
+                    "error": write_err,
+                    "simbrief_data": simbrief_data,
+                    "summary": fail_summary,
+                    "summary_text": fail_summary,
+                }
+
             summary = (
                 f"✅ 【BRVA 簽派中心放行成功】\n"
                 f"已代表機長於 BRVA 簽派中心為 **{clean_flt}** 完成正式簽派與 OFP 飛行計畫生成！\n\n"
@@ -349,6 +416,7 @@ def generate_dispatch(
                 "pdf_url": pdf_url,
                 "map_url": route_map_url,
                 "simbrief_linked": True,
+                "active_dispatch_written": True,
                 "simbrief_data": simbrief_data,
                 "summary": summary,
                 "summary_text": summary,
@@ -374,7 +442,7 @@ def generate_dispatch(
             "not linked a SimBrief" in err_str
         )
 
-        if (is_token_expired or is_simbrief_unlinked or active_res) and active_res:
+        if active_write_ok:
             if is_token_expired:
                 header_reason = "長官，檢測到此飛官帳號在 CrewCenter 的 Navigraph / SimBrief 授權憑證已過期。"
                 reason_notice = "💡 請至 CrewCenter 個人設定頁面重新點擊【連結 Navigraph / SimBrief】更新授權！"
@@ -415,6 +483,7 @@ def generate_dispatch(
                 "arr_icao": clean_arr,
                 "aircraft_type": clean_type,
                 "simbrief_linked": False,
+                "active_dispatch_written": True,
                 "backend_simbrief_response": backend_res,
                 "backend_active_response": active_res,
                 "simbrief_data": internal_data,
@@ -422,7 +491,31 @@ def generate_dispatch(
                 "summary_text": unlinked_msg,
             }
 
-        # Case 3: CrewCenter Connection Offline when authenticated
+        # Case 3: Active Dispatch write explicitly rejected by backend (4xx/5xx/error JSON)
+        if active_res is not None:
+            write_err = _extract_write_error(active_res)
+            fail_msg = (
+                f"❌ **【簽派寫入失敗：無法建立 Active Dispatch】**\n"
+                f"嘗試為飛官 `{pilot_display}` 建立 **{clean_flt}**（`{clean_dep}` ➔ `{clean_arr}`）簽派單時，"
+                f"CrewCenter 簽派中心寫入失敗（原因：`{write_err}`）。\n\n"
+                f"請確認飛官授權權限或派遣中心狀態後再行重試（系統未建立任何放行單）。"
+            )
+            return {
+                "status": "DISPATCH_WRITE_FAILED",
+                "flight_number": clean_flt,
+                "dep_icao": clean_dep,
+                "arr_icao": clean_arr,
+                "aircraft_type": clean_type,
+                "simbrief_linked": False,
+                "active_dispatch_written": False,
+                "error": write_err,
+                "backend_simbrief_response": backend_res,
+                "backend_active_response": active_res,
+                "summary": fail_msg,
+                "summary_text": fail_msg,
+            }
+
+        # Case 4: CrewCenter Connection Offline when authenticated
         offline_msg = (
             f"⚠️ 報告長官，目前似乎無法連線到 CrewCenter 簽派中心伺服器（連線逾時或伺服器維護中），"
             f"無法為您建立航班 {clean_flt} 之簽派放行單，請稍後再次嘗試。"

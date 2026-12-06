@@ -164,11 +164,13 @@ def query_store_catalog(category: Optional[str] = None, user_context: Optional[U
         points_text,
         ""
     ]
+    structured_items = []
     for item in sorted_items[:10]:
         name = _resolve_item_name(item)
         price = item.get("effectivePrice") if item.get("effectivePrice") is not None else (
             item.get("basePrice") if item.get("basePrice") is not None else (item.get("price") or item.get("cost") or 0)
         )
+        structured_items.append({"name": name, "price": price})
         desc = _resolve_item_desc(item)
         lines.append(f"• **{name}** ── `{price:,} pts`")
         if desc:
@@ -182,6 +184,7 @@ def query_store_catalog(category: Optional[str] = None, user_context: Optional[U
     return {
         "status": "SUCCESS",
         "items_count": len(sorted_items),
+        "items": structured_items,
         "user_points": user_context.points if (user_context and user_context.is_authenticated) else None,
         "summary": summary,
         "summary_text": summary,

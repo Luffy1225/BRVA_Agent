@@ -37,3 +37,6 @@ secret.txt
 
 # Streamlit
 .streamlit/
+
+# Uploaded telemetry files
+data/uploads/

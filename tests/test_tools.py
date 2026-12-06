@@ -101,15 +101,22 @@ class TestAeroAgentTools(unittest.TestCase):
         self.assertEqual(offline_ofp["status"], "SUCCESS")
         self.assertIn("BRVA 簽派中心放行成功", offline_ofp["summary"])
 
-        # 4. SimBrief Unlinked Internal Dispatch
-        mock_unlinked_resp = MagicMock()
-        mock_unlinked_resp.status_code = 400
-        mock_unlinked_resp.json.return_value = {
-            "success": False,
-            "simbriefLinked": False,
-            "error": "SimBrief account not linked"
-        }
-        mock_post.return_value = mock_unlinked_resp
+        # 4. SimBrief Unlinked Internal Dispatch (SimBrief 400 + Active Dispatch 200)
+        def unlinked_side_effect(url, **kwargs):
+            resp = MagicMock()
+            if "/api/dispatch/simbrief" in url:
+                resp.status_code = 400
+                resp.json.return_value = {
+                    "success": False,
+                    "simbriefLinked": False,
+                    "error": "SimBrief account not linked"
+                }
+            else:
+                resp.status_code = 200
+                resp.json.return_value = {"success": True, "id": "dispatch_internal_1"}
+            return resp
+
+        mock_post.side_effect = unlinked_side_effect
 
         unlinked = generate_simbrief_dispatch("BR184", "RCTP", "RJAA", "B78X", user_context=auth_user)
         self.assertEqual(unlinked["status"], "SUCCESS_INTERNAL_DISPATCH")

@@ -144,25 +144,29 @@ python -m streamlit run src/ui/web.py
 
 **怎麼測**：輸入 `請問 B777 與 A321 雙發噴射客機的地面發動機啟動順序與滑行速限是多少？`
 
-**預期結果**：回答先啟動 2 號引擎再啟動 1 號、直線滑行 15 節、長直跑道 25 節、轉彎 10 節，並標註出處（如「來源：SOP 手冊 · SECTION 3」）。
+**預期結果**：回答先啟動 2 號引擎再啟動 1 號（順序 `2 -> 1`）、直線滑行道最高 26 節、機坪最高 12 節、轉彎 10 節，並標註出處（如「來源：長榮虛擬航空 SOP 手冊 · SECTION 3 / SECTION 4」）。
 
 **怎麼驗證**：
-- 打開 `data/knowledge/eva_flight_sop.txt`，搜尋 SECTION 3，逐字比對，確認不是 LLM 自己編的
+- 打開 `data/knowledge/sop_manual.md`、`live_rules.md` 與 `practical_exam.md` 對照，確認非 LLM 杜撰
 
 ---
 
-#### 黑盒子遙測審查 — `analyze_flight_telemetry`
+#### 黑盒子遙測審查與檔案防偽辨識 — `analyze_flight_telemetry`
 
 **怎麼測**：
+- **側邊欄快速下載 & 拖曳上傳**：在 Streamlit 側邊欄「規章與遙測」分頁下載 `sample_flight_pass.csv` / `sample_flight_fail.csv` / `sample_flight_incomplete.csv`，或直接從對話框（`st.chat_input` 拖曳附件）及側邊欄 `st.file_uploader` 上傳任意檔案進行測試
 - 合格測試：輸入 `請幫我審核 sample_flight_pass.csv 飛行黑盒子紀錄。`
 - 違規測試：輸入 `請幫我審核 sample_flight_fail.csv 飛行黑盒子紀錄。`
+- 缺漏／防偽測試：上傳 `sample_flight_incomplete.csv`、`data/local_fallback_routes.csv` 或改名為 `.csv` 的圖片／JSON 檔案
 
 **預期結果**：
-- 合格檔：評定 100 分，接地 1.15G
-- 違規檔：評定不合格（70 分），揪出 180s~185s 放襟翼 30 度時超速 192 節
+- 合格檔：通過 6 道檔案真實性驗證，評定 **✅ 合格 (PASS)**，100 分，接地 `1.24G`（15 筆有效時序）
+- 違規檔：評定 **❌ 不合格 (FAIL)**，95 分但因接地 `1.72G > 1.60G` 觸發**硬著陸一票否決淘汰**，並標出 `00:04:12` 滑行超速 `29.4 kts`
+- 缺漏檔：`sample_flight_incomplete.csv` 僅含 3 筆 `CRUISE` 且缺接地資料，誠實回傳 `INSUFFICIENT_DATA`（不可判定合格）
+- 非遙測／偽裝檔：明確辨識並拒審（如認出 `local_fallback_routes.csv` 為航網排班表回傳 `INVALID_TELEMETRY_SCHEMA`；二進位檔/JSON/HTML 偽裝為 `.csv` 回傳 `INVALID_FILE_TYPE`；超物理範圍回傳 `INVALID_TELEMETRY_DATA`）
 
 **怎麼驗證**：
-- 打開 `data/sample_flight_fail.csv` 第 181~186 行，直接看數值。這部分用 Pandas 做的，不是 LLM 在比大小
+- 打開 `data/sample_flight_pass.csv`、`data/sample_flight_fail.csv` 與 `data/sample_flight_incomplete.csv` 直接對照數值（確定性 Pandas 解析 + 6 道驗證防線，零 LLM 算術幻覺）
 
 ---
 
@@ -199,26 +203,29 @@ python -m streamlit run src/ui/web.py
 
 ---
 
-### 自動化測試
+### 自動化測試與作業三對照實驗
 
 ```bash
-# 108 項單元測試
 cd BRVA_Agent
-python -m unittest discover tests -p "test_*.py"
-# 預期輸出：Ran 108 tests in ~2.3s - OK
 
-# 14 項實戰情境 demo（會依序跑完所有核心場景）
+# 145 項單元測試（涵蓋工具、RAG、安全、PER強化架構、Bug修正、檔案防偽驗證與 Podman）
+python -m unittest discover tests -p "test_*.py"
+# 預期輸出：Ran 145 tests — OK
+
+# 作業三改進前 (v2) vs 改進後 (v3) 受控對照實驗 (N = 20)
+python experiments/run_experiment.py
+# 預期輸出：Task Success Rate 35.0% -> 100.0% (+65.0%)
+
+# 14 項實戰情境 demo 與 6 大航空情境驗證
 python scripts/demo_test_suite.py
+python scripts/test_comprehensive_scenarios.py
 ```
 
-測試涵蓋範圍：
-- 工具運算與防護（52 項）：側風計算、航網匹配、航班查詢、SimBrief 格式、排行榜、ROTW 推薦等
-- RAG 知識庫（9 項）：BM25 檢索、出處引文標記
-- LLM 多模型抽象層（8 項）：Gemini / Ollama / 離線引擎切換與降級
-- 後端 API 安全（12 項）：Token 驗證、503 阻斷、429 限流、商城唯讀
-- CLI 配置（8 項）：模型切換、連線診斷
-- Agent 決策追蹤（10 項）：ReAct Trace、HITL 多輪協同、記憶體釋放
-- Podman 容器規範（9 項）：Containerfile、non-root user、compose 設定
+測試涵蓋範圍（共 145 項）：
+- **強化架構與跨工具規劃（21 項）**：`TaskPlanner` 多子句拆解、跨步驟動態依賴、`WorkingMemory` 指代消解、`SelfReflector` 參數放寬自癒與去重、`test_bugfixes_and_crosstool.py`（否定詞不誤簽派、資料不足拒審、寫入失敗誠實回報、跨工具鏈結）
+- **檔案真實性辨識與上傳防呆（9 項）**：`test_file_validation.py`（非 CSV 副檔名、Magic Bytes / JSON / HTML 偽裝檔、EVA 航網 CSV 誤傳、超物理範圍數據、Web 上傳寫入與預檢）
+- **核心工具與 CrewCenter 防護（65 項）**：側風向量、航網匹配（含 `BR99` 精準匹配與 `BR99999999` 查無阻斷）、SimBrief/Active Dispatch 寫入驗證、排行榜、ROTW、ATC 與即時機隊
+- **RAG / LLM / Trace / API 安全 / CLI / Podman（50 項）**：BM25 出處引用、多模型切換降級、HITL 兩輪授權、Token/429/503 安全與 `Containerfile` 非 root 規範
 
 ---
 
@@ -414,23 +421,24 @@ Agent 回應：
 
 ---
 
-## 自動化測試
+## 自動化測試與對照實驗
 
 ```bash
 python -m unittest discover tests -p "test_*.py"
-# Ran 108 tests in 2.3s — OK
+# Ran 145 tests — OK
+
+python experiments/run_experiment.py
+# Assignment 3 Before (v2) vs After (v3), N=20 -> 100.0% Pass
 ```
 
-| 測試類別 | 數量 |
-|----------|------|
-| 工具運算與防護 | 52 |
-| RAG 知識庫 | 9 |
-| LLM 多模型抽象層 | 8 |
-| 後端 API 安全 | 12 |
-| CLI 配置 | 8 |
-| Agent 決策追蹤 | 10 |
-| Podman 容器規範 | 9 |
-| **合計** | **108** |
+| 測試檔案 / 驗證套件 | 項目數 | 驗證重點 |
+|---|---|---|
+| `test_crewcenter_tools.py` / `test_crewcenter_extended_tools.py` / `test_tools.py` / `test_route_and_rotw.py` | 55 | 工具運算、ROTW、航網精準匹配與長編碼阻斷、ATC、即時機隊、商城唯讀 |
+| `test_bugfixes_and_crosstool.py` | 10 | 否定指令不簽派、資料不足拒審、寫入失敗誠實回報、跨 Tool Call 鏈結 |
+| `test_enhancements.py` | 11 | Plan–Execute–Reflect、多實體展開、WorkingMemory、自我反思與去重 |
+| `test_file_validation.py` | 9 | 6 道黑盒子檔案辨識防偽、Web 上傳預檢、WorkingMemory 隔離 |
+| `test_agent_trace.py` / `test_rag.py` / `test_llm_providers.py` / `test_backend_api_control.py` / `test_cli_config.py` / `test_podman_exec.py` | 60 | HITL 追蹤、RAG 出處、LLM 降級、API 安全、CLI 與 Podman 規範 |
+| **單元測試合計** | **145** | **100% Pass** |
 
 ---
 
@@ -438,52 +446,42 @@ python -m unittest discover tests -p "test_*.py"
 
 ```
 BRVA_Agent/
-├── Containerfile              # Podman 容器建置檔（預設啟動 Streamlit）
+├── Containerfile              # Podman 容器建置檔（預設啟動 Streamlit，含 experiments/）
 ├── Dockerfile                 # Docker / Podman 雙相容
 ├── podman-compose.yml         # 容器編排設定
 ├── requirements.txt           # Python 依賴
 ├── .env.example               # 環境變數範本
 ├── data/
-│   ├── local_fallback_routes.csv   # 離線備用航網
-│   ├── sample_flight_pass.csv      # 遙測合格樣本
-│   ├── sample_flight_fail.csv      # 遙測違規樣本
-│   └── knowledge/                  # SOP、規章、術科手冊
+│   ├── local_fallback_routes.csv    # 離線備用航網
+│   ├── sample_flight_pass.csv       # 遙測合格樣本 (100 分 PASS)
+│   ├── sample_flight_fail.csv       # 遙測違規樣本 (滑行超速 + 1.72G 硬著陸一票否決)
+│   ├── sample_flight_incomplete.csv # 遙測缺漏樣本 (僅巡航，驗證資料不足拒審)
+│   └── knowledge/                   # sop_manual.md, live_rules.md, practical_exam.md
 ├── documents/
-│   └── BRVA_Agent_Assignment2_Report.md
+│   ├── BRVA_Agent_Assignment2_Report.md
+│   ├── BRVA_Agent_Assignment3_Report.md / .docx / .pdf
+│   └── ...
+├── experiments/
+│   ├── test_dataset.json            # 作業三 N=20 分層對照測試集
+│   ├── run_experiment.py            # Before (v2) vs After (v3) 自動化實驗腳本
+│   └── experiment_results.json      # 實驗量測數據輸出
 ├── scripts/
-│   ├── run_podman.sh          # Linux/macOS 一鍵建置腳本
-│   ├── run_podman.ps1         # Windows 一鍵建置腳本
-│   ├── demo_test_suite.py     # 14 項實戰情境 demo
+│   ├── run_podman.sh                # Linux/macOS 一鍵建置腳本
+│   ├── run_podman.ps1               # Windows 一鍵建置腳本
+│   ├── demo_test_suite.py           # 14 項實戰情境 demo
 │   └── test_comprehensive_scenarios.py
 ├── src/
-│   ├── agent.py               # ReAct 決策循環
-│   ├── client.py              # CrewCenter API 客戶端
-│   ├── config.py              # 環境變數載入
-│   ├── context.py             # 飛官身分上下文
-│   ├── memory.py              # 對話歷史與待簽派暫存
-│   ├── llm/                   # 多模型抽象層
-│   ├── tools/                 # 22 項工具
-│   │   ├── weather_tool.py
-│   │   ├── route_tool.py
-│   │   ├── simbrief_tool.py
-│   │   ├── rag_tool.py
-│   │   ├── telemetry_tool.py
-│   │   ├── user_profile_tool.py
-│   │   ├── store_catalog_tool.py
-│   │   ├── crewcenter_leaderboard_tool.py
-│   │   ├── crewcenter_calendar_tool.py
-│   │   ├── crewcenter_inventory_tool.py
-│   │   ├── crewcenter_gallery_tool.py
-│   │   ├── crewcenter_tracker_tool.py
-│   │   ├── crewcenter_pirep_tool.py
-│   │   ├── crewcenter_atc_tool.py
-│   │   ├── crewcenter_live_tool.py
-│   │   └── crewcenter_codeshare_tool.py
+│   ├── agent.py                     # PER (Plan-Execute-Reflect) + HITL 決策引擎
+│   ├── planner.py                   # 多子句任務拆解、跨工具依賴與實體/檔案解析
+│   ├── reflector.py                 # 參數自我修正、完整性稽核與部分失敗隔離
+│   ├── client.py                    # CrewCenter API 客戶端
+│   ├── config.py                    # 環境變數載入
+│   ├── context.py                   # 飛官身分上下文
+│   ├── memory.py                    # WorkingMemory 結構化實體與 HITL 暫存
+│   ├── llm/                         # 多模型抽象層 (Gemini / Ollama / Offline)
+│   ├── tools/                       # 22 項確定性與 CrewCenter 工具
 │   └── ui/
-│       ├── web.py             # Streamlit 網頁介面
-│       └── cli.py             # 終端機交談介面
-└── tests/                     # 108 項單元測試
-    ├── test_crewcenter_extended_tools.py
-    ├── test_agent_trace.py
-    └── ...
+│       ├── web.py                   # Streamlit 網頁介面（含 CSV 下載與拖曳上傳預檢）
+│       └── cli.py                   # 終端機交談介面
+└── tests/                           # 145 項自動化單元測試
 ```

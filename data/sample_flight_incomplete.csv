@@ -1,0 +1,4 @@
+timestamp,phase,ias_kts,gs_kts,alt_ft,vs_fpm,pitch_deg,n1_pct,gear_down,touchdown_g
+00:10:00,CRUISE,310,480,37000,0,2.1,82.5,0,1.00
+00:11:00,CRUISE,312,482,37000,0,2.1,82.5,0,1.00
+00:12:00,CRUISE,309,479,37000,0,2.1,82.5,0,1.00

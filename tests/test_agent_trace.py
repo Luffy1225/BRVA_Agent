@@ -59,14 +59,21 @@ class TestAgentTrace(unittest.TestCase):
 
     @patch("requests.post")
     def test_unlinked_simbrief_flow(self, mock_post):
-        mock_resp = MagicMock()
-        mock_resp.status_code = 400
-        mock_resp.json.return_value = {
-            "success": False,
-            "simbriefLinked": False,
-            "error": "SimBrief account not linked"
-        }
-        mock_post.return_value = mock_resp
+        def side_effect(url, **kwargs):
+            resp = MagicMock()
+            if "/api/dispatch/simbrief" in url:
+                resp.status_code = 400
+                resp.json.return_value = {
+                    "success": False,
+                    "simbriefLinked": False,
+                    "error": "SimBrief account not linked"
+                }
+            else:
+                resp.status_code = 200
+                resp.json.return_value = {"success": True, "id": "dispatch_internal_3"}
+            return resp
+
+        mock_post.side_effect = side_effect
 
         # Turn 1: Flight and Weather Query
         user_turn_1 = "我目前在桃園 (RCTP)，預計開 B78X 飛往成田 (RJAA)，請幫我檢查目的地天氣與推薦班次。"

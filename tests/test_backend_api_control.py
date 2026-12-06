@@ -100,14 +100,21 @@ class TestBackendApiControl(unittest.TestCase):
     @patch("requests.post")
     def test_simbrief_unlinked_account_internal_dispatch(self, mock_post):
         """8. SimBrief Unlinked: Backend indicates SimBrief not linked, dispatches internally with requested wording."""
-        mock_resp = MagicMock()
-        mock_resp.status_code = 400
-        mock_resp.json.return_value = {
-            "success": False,
-            "simbriefLinked": False,
-            "error": "SimBrief account not linked"
-        }
-        mock_post.return_value = mock_resp
+        def side_effect(url, **kwargs):
+            resp = MagicMock()
+            if "/api/dispatch/simbrief" in url:
+                resp.status_code = 400
+                resp.json.return_value = {
+                    "success": False,
+                    "simbriefLinked": False,
+                    "error": "SimBrief account not linked"
+                }
+            else:
+                resp.status_code = 200
+                resp.json.return_value = {"success": True, "id": "dispatch_internal_2"}
+            return resp
+
+        mock_post.side_effect = side_effect
 
         res = generate_simbrief_dispatch("BR184", "RCTP", "RJAA", "B78X", user_context=self.auth_user)
         self.assertEqual(res["status"], "SUCCESS_INTERNAL_DISPATCH")

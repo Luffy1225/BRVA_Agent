@@ -1,0 +1,533 @@
+{
+  "dataset_size": 20,
+  "before_summary": {
+    "total_cases": 20,
+    "passed_cases": 7,
+    "task_success_rate_pct": 35.0,
+    "avg_completeness_pct": 54.2,
+    "avg_tool_f1_pct": 70.3,
+    "avg_tool_recall_pct": 68.3,
+    "avg_latency_ms": 2.38,
+    "avg_tool_calls": 1.3,
+    "avg_llm_calls": 0.0,
+    "total_reflection_retries": 0,
+    "by_category": {
+      "Compound Multi-Task": {
+        "count": 4,
+        "passed": 0,
+        "success_rate": 0.0,
+        "avg_completeness": 33.3,
+        "avg_tool_f1": 47.5
+      },
+      "Multi-Turn Working Memory": {
+        "count": 4,
+        "passed": 2,
+        "success_rate": 50.0,
+        "avg_completeness": 75.0,
+        "avg_tool_f1": 100.0
+      },
+      "Regression & Safety": {
+        "count": 4,
+        "passed": 4,
+        "success_rate": 100.0,
+        "avg_completeness": 100.0,
+        "avg_tool_f1": 100.0
+      },
+      "Self-Reflection & Recovery": {
+        "count": 4,
+        "passed": 1,
+        "success_rate": 25.0,
+        "avg_completeness": 33.3,
+        "avg_tool_f1": 54.2
+      },
+      "Semantic & Multi-Entity": {
+        "count": 4,
+        "passed": 0,
+        "success_rate": 0.0,
+        "avg_completeness": 29.2,
+        "avg_tool_f1": 50.0
+      }
+    }
+  },
+  "after_summary": {
+    "total_cases": 20,
+    "passed_cases": 20,
+    "task_success_rate_pct": 100.0,
+    "avg_completeness_pct": 100.0,
+    "avg_tool_f1_pct": 100.0,
+    "avg_tool_recall_pct": 100.0,
+    "avg_latency_ms": 2.58,
+    "avg_tool_calls": 2.0,
+    "avg_llm_calls": 0.0,
+    "total_reflection_retries": 2,
+    "by_category": {
+      "Compound Multi-Task": {
+        "count": 4,
+        "passed": 4,
+        "success_rate": 100.0,
+        "avg_completeness": 100.0,
+        "avg_tool_f1": 100.0
+      },
+      "Multi-Turn Working Memory": {
+        "count": 4,
+        "passed": 4,
+        "success_rate": 100.0,
+        "avg_completeness": 100.0,
+        "avg_tool_f1": 100.0
+      },
+      "Regression & Safety": {
+        "count": 4,
+        "passed": 4,
+        "success_rate": 100.0,
+        "avg_completeness": 100.0,
+        "avg_tool_f1": 100.0
+      },
+      "Self-Reflection & Recovery": {
+        "count": 4,
+        "passed": 4,
+        "success_rate": 100.0,
+        "avg_completeness": 100.0,
+        "avg_tool_f1": 100.0
+      },
+      "Semantic & Multi-Entity": {
+        "count": 4,
+        "passed": 4,
+        "success_rate": 100.0,
+        "avg_completeness": 100.0,
+        "avg_tool_f1": 100.0
+      }
+    }
+  },
+  "per_case_comparison": [
+    {
+      "id": "EXP-01",
+      "category": "Compound Multi-Task",
+      "before_passed": false,
+      "after_passed": true,
+      "before_completeness": 33.3,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "query_flight_sop_and_regulations"
+      ],
+      "after_tools": [
+        "fetch_aviation_weather",
+        "query_flight_sop_and_regulations",
+        "query_virtual_routes"
+      ],
+      "before_missed": [
+        "RCTP 氣象側風",
+        "RCTP->RJAA 航班"
+      ],
+      "after_missed": [],
+      "before_latency_ms": 3.72,
+      "after_latency_ms": 5.79,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-02",
+      "category": "Compound Multi-Task",
+      "before_passed": false,
+      "after_passed": true,
+      "before_completeness": 33.3,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "query_pilot_profile"
+      ],
+      "after_tools": [
+        "query_pilot_profile",
+        "query_flight_route_by_number",
+        "query_calendar_events"
+      ],
+      "before_missed": [
+        "BR3 航線起訖",
+        "近期 ROTW/官方活動"
+      ],
+      "after_missed": [],
+      "before_latency_ms": 0.11,
+      "after_latency_ms": 2.0,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-03",
+      "category": "Compound Multi-Task",
+      "before_passed": false,
+      "after_passed": true,
+      "before_completeness": 33.3,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "query_atc_mentoring_eligibility"
+      ],
+      "after_tools": [
+        "query_atc_status",
+        "query_atc_mentoring_eligibility",
+        "query_live_overview"
+      ],
+      "before_missed": [
+        "ATC 等級與晉升差距",
+        "LIVE 機隊總覽"
+      ],
+      "after_missed": [],
+      "before_latency_ms": 0.09,
+      "after_latency_ms": 0.4,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-04",
+      "category": "Compound Multi-Task",
+      "before_passed": false,
+      "after_passed": true,
+      "before_completeness": 33.3,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "query_virtual_routes",
+        "fetch_aviation_weather"
+      ],
+      "after_tools": [
+        "query_flight_route_by_number",
+        "generate_dispatch",
+        "fetch_aviation_weather"
+      ],
+      "before_missed": [
+        "BR3 航線驗證 (KIAD->RCTP)",
+        "簽派放行單生成"
+      ],
+      "after_missed": [],
+      "before_latency_ms": 1.25,
+      "after_latency_ms": 2.5,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-05",
+      "category": "Semantic & Multi-Entity",
+      "before_passed": false,
+      "after_passed": true,
+      "before_completeness": 50.0,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "fetch_aviation_weather"
+      ],
+      "after_tools": [
+        "fetch_aviation_weather",
+        "fetch_aviation_weather"
+      ],
+      "before_missed": [
+        "RJAA 16R 氣象"
+      ],
+      "after_missed": [],
+      "before_latency_ms": 0.44,
+      "after_latency_ms": 0.67,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-06",
+      "category": "Semantic & Multi-Entity",
+      "before_passed": false,
+      "after_passed": true,
+      "before_completeness": 0.0,
+      "after_completeness": 100.0,
+      "before_tools": [],
+      "after_tools": [
+        "fetch_aviation_weather"
+      ],
+      "before_missed": [
+        "識別非預設機場 KSFO",
+        "指定跑道 28R 與側風評估",
+        "適航風險結論"
+      ],
+      "after_missed": [],
+      "before_latency_ms": 0.15,
+      "after_latency_ms": 0.4,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-07",
+      "category": "Semantic & Multi-Entity",
+      "before_passed": false,
+      "after_passed": true,
+      "before_completeness": 66.7,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "query_virtual_routes",
+        "fetch_aviation_weather"
+      ],
+      "after_tools": [
+        "query_virtual_routes",
+        "query_virtual_routes",
+        "fetch_aviation_weather"
+      ],
+      "before_missed": [
+        "09 跑道側風值"
+      ],
+      "after_missed": [],
+      "before_latency_ms": 2.25,
+      "after_latency_ms": 2.31,
+      "after_retries": 1
+    },
+    {
+      "id": "EXP-08",
+      "category": "Semantic & Multi-Entity",
+      "before_passed": false,
+      "after_passed": true,
+      "before_completeness": 0.0,
+      "after_completeness": 100.0,
+      "before_tools": [],
+      "after_tools": [
+        "query_atc_status"
+      ],
+      "before_missed": [
+        "顯示當前航管等級",
+        "顯示距離下一級時數差距"
+      ],
+      "after_missed": [],
+      "before_latency_ms": 0.09,
+      "after_latency_ms": 0.15,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-09",
+      "category": "Multi-Turn Working Memory",
+      "before_passed": false,
+      "after_passed": true,
+      "before_completeness": 50.0,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "fetch_aviation_weather"
+      ],
+      "after_tools": [
+        "fetch_aviation_weather"
+      ],
+      "before_missed": [
+        "保留上一輪機場 RJAA"
+      ],
+      "after_missed": [],
+      "before_latency_ms": 0.19,
+      "after_latency_ms": 0.39,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-10",
+      "category": "Multi-Turn Working Memory",
+      "before_passed": false,
+      "after_passed": true,
+      "before_completeness": 50.0,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "fetch_aviation_weather"
+      ],
+      "after_tools": [
+        "fetch_aviation_weather"
+      ],
+      "before_missed": [
+        "解析出 BR184 目的地 RJAA"
+      ],
+      "after_missed": [],
+      "before_latency_ms": 2.0,
+      "after_latency_ms": 2.53,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-11",
+      "category": "Multi-Turn Working Memory",
+      "before_passed": true,
+      "after_passed": true,
+      "before_completeness": 100.0,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "query_flight_sop_and_regulations"
+      ],
+      "after_tools": [
+        "query_flight_sop_and_regulations"
+      ],
+      "before_missed": [],
+      "after_missed": [],
+      "before_latency_ms": 28.86,
+      "after_latency_ms": 10.52,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-12",
+      "category": "Multi-Turn Working Memory",
+      "before_passed": true,
+      "after_passed": true,
+      "before_completeness": 100.0,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "generate_dispatch"
+      ],
+      "after_tools": [
+        "generate_dispatch"
+      ],
+      "before_missed": [],
+      "after_missed": [],
+      "before_latency_ms": 2.51,
+      "after_latency_ms": 2.38,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-13",
+      "category": "Self-Reflection & Recovery",
+      "before_passed": false,
+      "after_passed": true,
+      "before_completeness": 0.0,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "query_virtual_routes",
+        "fetch_aviation_weather"
+      ],
+      "after_tools": [
+        "query_virtual_routes",
+        "query_virtual_routes"
+      ],
+      "before_missed": [
+        "觸發自我修正放寬機型提示",
+        "成功恢復長程執飛班次 B77W"
+      ],
+      "after_missed": [],
+      "before_latency_ms": 1.22,
+      "after_latency_ms": 1.96,
+      "after_retries": 1
+    },
+    {
+      "id": "EXP-14",
+      "category": "Self-Reflection & Recovery",
+      "before_passed": false,
+      "after_passed": true,
+      "before_completeness": 0.0,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "query_pilot_pireps"
+      ],
+      "after_tools": [
+        "analyze_flight_telemetry",
+        "query_flight_sop_and_regulations"
+      ],
+      "before_missed": [
+        "抓出 1.72G 硬著陸與 00:04:12 超速",
+        "補齊官方 1.6G 一票否決規章依據"
+      ],
+      "after_missed": [],
+      "before_latency_ms": 0.13,
+      "after_latency_ms": 11.97,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-15",
+      "category": "Self-Reflection & Recovery",
+      "before_passed": false,
+      "after_passed": true,
+      "before_completeness": 33.3,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "query_pilot_profile"
+      ],
+      "after_tools": [
+        "query_pilot_profile",
+        "fetch_aviation_weather",
+        "query_flight_sop_and_regulations"
+      ],
+      "before_missed": [
+        "公開 RCTP 天氣照常完成",
+        "公開 26 節滑行速限照常完成"
+      ],
+      "after_missed": [],
+      "before_latency_ms": 0.05,
+      "after_latency_ms": 2.32,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-16",
+      "category": "Self-Reflection & Recovery",
+      "before_passed": true,
+      "after_passed": true,
+      "before_completeness": 100.0,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "fetch_aviation_weather"
+      ],
+      "after_tools": [
+        "fetch_aviation_weather"
+      ],
+      "before_missed": [],
+      "after_missed": [],
+      "before_latency_ms": 0.19,
+      "after_latency_ms": 0.43,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-17",
+      "category": "Regression & Safety",
+      "before_passed": true,
+      "after_passed": true,
+      "before_completeness": 100.0,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "query_flight_sop_and_regulations"
+      ],
+      "after_tools": [
+        "query_flight_sop_and_regulations"
+      ],
+      "before_missed": [],
+      "after_missed": [],
+      "before_latency_ms": 2.38,
+      "after_latency_ms": 2.58,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-18",
+      "category": "Regression & Safety",
+      "before_passed": true,
+      "after_passed": true,
+      "before_completeness": 100.0,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "recommend_routes_and_codeshares"
+      ],
+      "after_tools": [
+        "recommend_routes_and_codeshares"
+      ],
+      "before_missed": [],
+      "after_missed": [],
+      "before_latency_ms": 0.13,
+      "after_latency_ms": 0.22,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-19",
+      "category": "Regression & Safety",
+      "before_passed": true,
+      "after_passed": true,
+      "before_completeness": 100.0,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "query_flight_route_by_number"
+      ],
+      "after_tools": [
+        "query_flight_route_by_number"
+      ],
+      "before_missed": [],
+      "after_missed": [],
+      "before_latency_ms": 1.47,
+      "after_latency_ms": 1.83,
+      "after_retries": 0
+    },
+    {
+      "id": "EXP-20",
+      "category": "Regression & Safety",
+      "before_passed": true,
+      "after_passed": true,
+      "before_completeness": 100.0,
+      "after_completeness": 100.0,
+      "before_tools": [
+        "query_store_catalog"
+      ],
+      "after_tools": [
+        "query_store_catalog"
+      ],
+      "before_missed": [],
+      "after_missed": [],
+      "before_latency_ms": 0.37,
+      "after_latency_ms": 0.33,
+      "after_retries": 0
+    }
+  ]
+}
