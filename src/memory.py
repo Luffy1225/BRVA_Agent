@@ -1,3 +1,5 @@
+import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any
 
@@ -11,6 +13,14 @@ class PendingDispatch:
     recommended_runway: str
     estimated_time: str
     crosswind_kts: float = 0.0
+    proposal_id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
+    created_at: float = field(default_factory=time.time)
+    ttl_seconds: float = 600.0
+    replaces_active_flight: Optional[str] = None
+
+    def is_expired(self, now: Optional[float] = None) -> bool:
+        curr = time.time() if now is None else now
+        return (curr - self.created_at) > self.ttl_seconds
 
 
 @dataclass

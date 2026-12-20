@@ -101,7 +101,7 @@ load_secret_file()
 
 
 SUPPORTED_PROVIDERS = ["gemini", "ollama", "offline", "auto"]
-SUPPORTED_ROUTING_MODES = ["hybrid", "llm_first", "deterministic"]
+SUPPORTED_ROUTING_MODES = ["two_stage_llm", "hybrid", "llm_first", "deterministic"]
 SUPPORTED_GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
 ]

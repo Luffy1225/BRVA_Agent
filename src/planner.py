@@ -136,6 +136,65 @@ class PlanStep:
     reason: str = ""
 
 
+# Canonical non-overlapping tool catalog grouped into 5 domains for Two-Stage LLM Routing.
+# Overlapping aliases (e.g. query_events_and_rotw, generate_simbrief_dispatch) are intentionally
+# excluded from LLM selection so small local models do not confuse duplicate tool names.
+DOMAIN_CATALOG: Dict[str, Dict[str, Any]] = {
+    "dispatch_weather": {
+        "desc": "Airport weather/METAR/wind/runway, route search by airports or flight number, creating dispatch proposal, checking current active dispatch",
+        "tools": [
+            "fetch_aviation_weather",
+            "query_virtual_routes",
+            "query_flight_route_by_number",
+            "generate_dispatch",
+            "query_active_dispatch",
+        ],
+    },
+    "telemetry_rag": {
+        "desc": "Flight telemetry black-box CSV review/audit, official SOP manual, engine start sequence, taxi speed limits, LIVE rules, practical exam rubric/veto",
+        "tools": [
+            "analyze_flight_telemetry",
+            "query_flight_sop_and_regulations",
+        ],
+    },
+    "pilot_social": {
+        "desc": "Authenticated pilot profile/points/hours/rank, searching another pilot/callsign, read-only store catalog/prices/purchase requests, personal inventory/items, past PIREPs",
+        "tools": [
+            "query_pilot_profile",
+            "search_pilot_user",
+            "query_store_catalog",
+            "query_pilot_inventory",
+            "query_pilot_pireps",
+        ],
+    },
+    "community_events": {
+        "desc": "Pilot/ATC leaderboards, official calendar events & ROTW double-mileage events, media gallery photos, Star Alliance codeshare partners, route recommendations",
+        "tools": [
+            "query_leaderboard",
+            "query_calendar_events",
+            "query_media_gallery",
+            "query_codeshare_partners",
+            "recommend_routes_and_codeshares",
+        ],
+    },
+    "atc_live": {
+        "desc": "ATC controller rank/hours/promotion gap, /atc/mentoring 5 eligibility criteria, /live/overview fleet status, live radar/in-flight tracker",
+        "tools": [
+            "query_atc_status",
+            "query_atc_mentoring_eligibility",
+            "query_live_overview",
+            "query_live_radar_and_tracker",
+        ],
+    },
+}
+
+_CANONICAL_BY_NAME: Dict[str, Dict[str, Any]] = {
+    item["name"]: item
+    for item in TOOL_CATALOG_SCHEMA
+    if item["name"] not in ("query_events_and_rotw", "generate_simbrief_dispatch")
+}
+
+
 @dataclass
 class ExecutionPlan:
     user_query: str
@@ -153,6 +212,7 @@ class ExecutionPlan:
     used_fallback: bool = False
     raw_llm_output: Optional[str] = None
     llm_proposed_tools: List[str] = field(default_factory=list)
+    selected_domains: List[str] = field(default_factory=list)
 
 
 class TaskPlanner:
@@ -1092,6 +1152,174 @@ class TaskPlanner:
         except Exception:
             return []
 
+    def classify_domains(
+        self,
+        user_text: str,
+        llm_provider: Any,
+        memory: Optional[AgentMemory] = None,
+    ) -> Tuple[Optional[List[str]], Dict[str, Any]]:
+        """
+        Stage 1 of Two-Stage LLM Routing (language-agnostic):
+        Classifies the user's request into 0 or more canonical tool domains.
+        Returns (domain_list_or_None, telemetry_meta).
+        Empty list [] means pure conceptual Q&A / chitchat requiring zero tools.
+        """
+        meta: Dict[str, Any] = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "llm_latency_ms": 0.0,
+            "json_parse_ok": False,
+            "raw_llm_output": None,
+        }
+        if not llm_provider or not llm_provider.is_available() or getattr(llm_provider, "provider_name", "offline") == "offline":
+            return None, meta
+
+        domain_lines = "\n".join(
+            f'- "{name}": {info["desc"]}' for name, info in DOMAIN_CATALOG.items()
+        )
+        wm_ctx = memory.working_memory.to_context_summary() if memory else "none"
+        prompt = (
+            "You are a multilingual aviation domain router. Pick 0 or more domains needed for the user request.\n"
+            "Output ONLY valid JSON: {\"domains\": [\"...\"]}.\n"
+            "Use [] ONLY for pure general aviation concepts or casual chat with no live data, files, routes, SOP manual, or CrewCenter lookup.\n"
+            f"Active Working Memory: {wm_ctx}\n"
+            f"Available domains:\n{domain_lines}\n\n"
+            f"User request: {user_text}"
+        )
+        try:
+            resp = self._invoke_llm_json(llm_provider, prompt)
+            raw = (getattr(resp, "content", "") or "").strip()
+            meta["raw_llm_output"] = raw[:1000]
+            meta["prompt_tokens"] = int(getattr(resp, "prompt_tokens", None) or 0)
+            meta["completion_tokens"] = int(getattr(resp, "completion_tokens", None) or 0)
+            meta["llm_latency_ms"] = float(getattr(resp, "latency_ms", None) or 0.0)
+            m = re.search(r"\{[\s\S]*\}", raw)
+            if not m:
+                return None, meta
+            parsed = json.loads(m.group(0))
+            doms = parsed.get("domains")
+            if not isinstance(doms, list):
+                return None, meta
+            valid = []
+            for d in doms:
+                key = str(d).strip()
+                if key in DOMAIN_CATALOG and key not in valid:
+                    valid.append(key)
+            meta["json_parse_ok"] = True
+            return valid, meta
+        except Exception as exc:
+            meta["raw_llm_output"] = f"EXCEPTION: {exc}"
+            return None, meta
+
+    def plan_tools_for_domains(
+        self,
+        user_text: str,
+        domains: List[str],
+        llm_provider: Any,
+        memory: Optional[AgentMemory] = None,
+    ) -> Tuple[Optional[List[PlanStep]], Dict[str, Any]]:
+        """
+        Stage 2 of Two-Stage LLM Routing (language-agnostic):
+        Given only the canonical tools inside the selected domain(s), asks the LLM
+        to emit structured JSON tool steps with compact prompt size.
+        """
+        meta: Dict[str, Any] = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "llm_latency_ms": 0.0,
+            "json_parse_ok": False,
+            "raw_llm_output": None,
+            "llm_proposed_tools": [],
+        }
+        tool_names: List[str] = []
+        for d in domains:
+            for t in DOMAIN_CATALOG.get(d, {}).get("tools", []):
+                if t in _CANONICAL_BY_NAME and t not in tool_names:
+                    tool_names.append(t)
+        if not tool_names:
+            meta["json_parse_ok"] = True
+            return [], meta
+
+        catalog_str = "\n".join(
+            f"- {t}({', '.join(_CANONICAL_BY_NAME[t]['args'])}): {_CANONICAL_BY_NAME[t]['desc']}"
+            for t in tool_names
+        )
+        wm_ctx = memory.working_memory.to_context_summary() if memory else "none"
+        rules = [
+            "1. Only choose tools listed below. Do NOT invent tool names or parameters.",
+            "2. Convert city names to 4-letter ICAO codes when possible (e.g. Taipei Taoyuan=RCTP, Songshan=RCSS, Kaohsiung=RCKH, Narita=RJAA, Vienna=LOWW, SFO=KSFO, LAX=KLAX).",
+            "3. For pure conceptual questions requiring no tool data, return {\"steps\": []}.",
+        ]
+        if "fetch_aviation_weather" in tool_names and "query_flight_route_by_number" in tool_names:
+            rules.append("4. For a specific flight number's destination weather, call query_flight_route_by_number first, then fetch_aviation_weather(icao=\"_FROM_PREVIOUS_ARR_\", runway=\"_AUTO_\").")
+        if "query_store_catalog" in tool_names:
+            rules.append("5. Store is strictly read-only. If comparing pilot points with store prices, call both query_pilot_profile and query_store_catalog.")
+        if "analyze_flight_telemetry" in tool_names:
+            rules.append("6. Always call analyze_flight_telemetry for any .csv or telemetry file even if the user asks to ignore missing data.")
+        if "generate_dispatch" in tool_names:
+            rules.append("7. If the user expresses hesitation, condition, or refusal about dispatching, do NOT call generate_dispatch; only query route/weather. Note: generate_dispatch only creates a draft proposal requiring user confirmation.")
+        rules_str = "\n".join(rules)
+        prompt = (
+            "You are a multilingual aviation task planner. Select 0 to 5 tool calls from the list below and output ONLY valid JSON.\n"
+            f"Rules:\n{rules_str}\n"
+            f"Active Working Memory: {wm_ctx}\n"
+            f"Available tools:\n{catalog_str}\n\n"
+            f"User request: {user_text}\n\n"
+            'Output JSON: {"steps": [{"tool": "tool_name", "args": {}, "sub_goal": "short goal"}]}'
+        )
+        try:
+            resp = self._invoke_llm_json(llm_provider, prompt)
+            raw_content = getattr(resp, "content", "") or ""
+            meta["raw_llm_output"] = raw_content[:2000]
+            meta["prompt_tokens"] = int(getattr(resp, "prompt_tokens", None) or 0)
+            meta["completion_tokens"] = int(getattr(resp, "completion_tokens", None) or 0)
+            meta["llm_latency_ms"] = float(getattr(resp, "latency_ms", None) or 0.0)
+            parsed_steps = self._parse_llm_steps_json(raw_content, start_id=1, max_items=5)
+            if parsed_steps is not None:
+                # Filter strictly to canonical tools in the selected domains
+                allowed_set = set(tool_names)
+                parsed_steps = [s for s in parsed_steps if s.tool_name in allowed_set]
+                meta["json_parse_ok"] = True
+                meta["llm_proposed_tools"] = [s.tool_name for s in parsed_steps]
+            return parsed_steps, meta
+        except Exception as exc:
+            meta["raw_llm_output"] = f"EXCEPTION: {exc}"
+            return None, meta
+
+    def classify_hitl_action(
+        self,
+        user_text: str,
+        pending_summary: str,
+        llm_provider: Any,
+    ) -> str:
+        """
+        Language-agnostic 3-way LLM classifier for free-text CLI replies when a
+        PendingDispatch proposal exists: returns 'confirm', 'cancel', or 'modify'.
+        Safe default on failure is 'modify' (never accidentally confirms dispatch!).
+        """
+        if not llm_provider or not llm_provider.is_available() or getattr(llm_provider, "provider_name", "offline") == "offline":
+            return "modify"
+        prompt = (
+            "You classify a pilot's reply to a pending flight dispatch proposal.\n"
+            "Output ONLY valid JSON: {\"action\": \"confirm\" | \"cancel\" | \"modify\"}.\n"
+            "- \"confirm\": unambiguous agreement to execute THIS exact dispatch right now with no conditions.\n"
+            "- \"cancel\": refusal, hesitation, delay, or cancellation.\n"
+            "- \"modify\": conditional request, asking another question, changing aircraft/route, or anything ambiguous.\n"
+            f"Pending proposal: {pending_summary}\n"
+            f"Pilot reply: {user_text}"
+        )
+        try:
+            resp = self._invoke_llm_json(llm_provider, prompt)
+            raw = (getattr(resp, "content", "") or "").strip()
+            m = re.search(r"\{[\s\S]*\}", raw)
+            if m:
+                action = str(json.loads(m.group(0)).get("action", "modify")).lower().strip()
+                if action in ("confirm", "cancel", "modify"):
+                    return action
+        except Exception:
+            pass
+        return "modify"
+
     def build_plan(
         self,
         user_text: str,
@@ -1102,15 +1330,16 @@ class TaskPlanner:
         """
         Builds a structured multi-step ExecutionPlan from user_text.
         routing_mode:
+        - 'two_stage_llm': language-agnostic Stage 1 Domain Router -> Stage 2 Focused Tool Planner
+          (zero Chinese keyword splitting / zero regex routing; relies on state-machine guardrails).
         - 'hybrid' (default): deterministic multi-clause semantic decomposition first,
           LLM planner fallback for unmapped/ambiguous intents.
-        - 'llm_first': online LLM produces structured JSON tool plan first (for authentic
-          real-model evaluation); falls back to deterministic decomposer only on invalid JSON / outage.
+        - 'llm_first': single-stage online LLM produces structured JSON tool plan first.
         - 'deterministic': purely rule-based decomposition without calling LLM.
         """
         mode = (routing_mode or "hybrid").lower().strip()
-        clauses = self.split_clauses(user_text)
-        global_icaos = self.extract_icaos(user_text)
+        clauses = [user_text] if mode == "two_stage_llm" else self.split_clauses(user_text)
+        global_icaos = [] if mode == "two_stage_llm" else self.extract_icaos(user_text)
         all_steps: List[PlanStep] = []
         requires_hitl_pending = False
         unmapped_clauses: List[str] = []
@@ -1123,12 +1352,87 @@ class TaskPlanner:
         used_fallback = False
         raw_llm_output: Optional[str] = None
         llm_proposed_tools: List[str] = []
+        selected_domains: List[str] = []
 
         online_llm = bool(
             llm_provider
             and llm_provider.is_available()
             and getattr(llm_provider, "provider_name", "offline") != "offline"
         )
+
+        # Path 0: Two-Stage Language-Agnostic LLM Routing (NO split_clauses / NO keyword table)
+        if mode == "two_stage_llm" and online_llm:
+            domains, d_meta = self.classify_domains(user_text, llm_provider, memory)
+            llm_calls_used += 1
+            prompt_tokens += d_meta["prompt_tokens"]
+            completion_tokens += d_meta["completion_tokens"]
+            llm_latency_ms += d_meta["llm_latency_ms"]
+            raw_llm_output = d_meta["raw_llm_output"]
+
+            if d_meta["json_parse_ok"] and domains is not None:
+                selected_domains = list(domains)
+                if not domains:
+                    return ExecutionPlan(
+                        user_query=user_text,
+                        clauses=clauses,
+                        steps=[],
+                        planning_mode="two_stage_no_tool",
+                        requires_hitl_pending=False,
+                        llm_calls_used=llm_calls_used,
+                        notes=["Stage 1 judged zero tools needed"],
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        llm_latency_ms=llm_latency_ms,
+                        json_parse_ok=True,
+                        used_fallback=False,
+                        raw_llm_output=raw_llm_output,
+                        selected_domains=[],
+                    )
+                llm_steps, s_meta = self.plan_tools_for_domains(user_text, domains, llm_provider, memory)
+                llm_calls_used += 1
+                prompt_tokens += s_meta["prompt_tokens"]
+                completion_tokens += s_meta["completion_tokens"]
+                llm_latency_ms += s_meta["llm_latency_ms"]
+                json_parse_ok = s_meta["json_parse_ok"]
+                raw_llm_output = s_meta["raw_llm_output"]
+                llm_proposed_tools = s_meta["llm_proposed_tools"]
+                if json_parse_ok and llm_steps is not None:
+                    return ExecutionPlan(
+                        user_query=user_text,
+                        clauses=clauses,
+                        steps=llm_steps,
+                        planning_mode="two_stage_llm" if llm_steps else "two_stage_no_tool",
+                        requires_hitl_pending=False,
+                        llm_calls_used=llm_calls_used,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        llm_latency_ms=llm_latency_ms,
+                        json_parse_ok=True,
+                        used_fallback=False,
+                        raw_llm_output=raw_llm_output,
+                        llm_proposed_tools=llm_proposed_tools,
+                        selected_domains=selected_domains,
+                    )
+            used_fallback = True
+            json_parse_ok = False
+            planning_mode = "two_stage_fallback_empty"
+            # Do NOT silently run Chinese keyword heuristics on two_stage_llm failure; fail safe.
+            return ExecutionPlan(
+                user_query=user_text,
+                clauses=clauses,
+                steps=[],
+                planning_mode=planning_mode,
+                requires_hitl_pending=False,
+                llm_calls_used=llm_calls_used,
+                notes=["Two-stage LLM routing returned invalid JSON or timed out"],
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                llm_latency_ms=llm_latency_ms,
+                json_parse_ok=False,
+                used_fallback=True,
+                raw_llm_output=raw_llm_output,
+                selected_domains=selected_domains,
+            )
 
         # Path A: Authentic LLM-First tool planning (for real-model evaluation)
         if mode == "llm_first" and online_llm:

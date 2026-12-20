@@ -332,6 +332,7 @@ with st.sidebar:
             SUPPORTED_ROUTING_MODES,
             index=SUPPORTED_ROUTING_MODES.index(routing_curr),
             format_func=lambda x: {
+                "two_stage_llm": "Two-Stage LLM (全語言兩階段路由 + 按鈕/狀態機確認)",
                 "hybrid": "Hybrid (預設：確定性快篩 + LLM 語意補位)",
                 "llm_first": "LLM-First (由真實模型優先 JSON 規劃，護欄兜底)",
                 "deterministic": "Deterministic (純規則確定性，零 LLM 呼叫)",
@@ -1073,3 +1074,25 @@ if user_prompt:
             render_simbrief_ofp_card(ofp_data)
 
     st.session_state.messages.append({"role": "assistant", "content": response, "trace": trace, "ofp_data": ofp_data})
+
+# Explicit HITL PendingDispatch Confirmation Controls (immune to Prompt Injection & free-text ambiguity)
+_active_pending = st.session_state.agent.memory.get_pending()
+if _active_pending and not _active_pending.is_expired():
+    with st.container(border=True):
+        _overwrite_msg = f"（將覆蓋原簽派單 `{_active_pending.replaces_active_flight}`）" if _active_pending.replaces_active_flight else ""
+        st.markdown(
+            f"**待確認簽派提案** `{_active_pending.proposal_id}`："
+            f"`{_active_pending.flight_number}`（{_active_pending.dep_icao} -> {_active_pending.arr_icao}，"
+            f"機型 `{_active_pending.aircraft_type}`）{_overwrite_msg}"
+        )
+        _c_ok, _c_cancel = st.columns(2)
+        with _c_ok:
+            if st.button(f"確認簽派 {_active_pending.flight_number}", key=f"btn_confirm_{_active_pending.proposal_id}", type="primary", width="stretch"):
+                _res = st.session_state.agent.confirm_pending_dispatch(_active_pending.proposal_id, user_context=st.session_state.user_context)
+                st.session_state.messages.append({"role": "assistant", "content": _res.get("summary") or str(_res), "trace": [], "ofp_data": _res.get("simbrief_data")})
+                st.rerun()
+        with _c_cancel:
+            if st.button("取消提案", key=f"btn_cancel_{_active_pending.proposal_id}", width="stretch"):
+                _res = st.session_state.agent.cancel_pending_dispatch(_active_pending.proposal_id)
+                st.session_state.messages.append({"role": "assistant", "content": _res.get("summary") or str(_res), "trace": [], "ofp_data": None})
+                st.rerun()

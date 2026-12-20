@@ -225,6 +225,62 @@ class BRVAAgent:
         ]
         return random.choice(offline_copilot_phrases)
 
+    def cancel_pending_dispatch(self, proposal_id: Optional[str] = None) -> Dict[str, Any]:
+        """Explicit state-machine cancellation (used by UI buttons / CLI)."""
+        pending = self.memory.get_pending()
+        if not pending:
+            return {"status": "NO_PENDING", "summary": "目前沒有待確認的簽派提案。"}
+        if proposal_id and pending.proposal_id != proposal_id:
+            return {"status": "PROPOSAL_MISMATCH", "summary": "提案編號不符或已更新，未執行取消。"}
+        flt = pending.flight_number
+        self.memory.clear_pending()
+        return {"status": "CANCELLED", "flight_number": flt, "summary": f"已取消 **{flt}** 的待簽派提案，未寫入 CrewCenter。"}
+
+    def confirm_pending_dispatch(
+        self,
+        proposal_id: str,
+        user_context: Optional[UserContext] = None,
+    ) -> Dict[str, Any]:
+        """
+        Explicit state-machine confirmation bound to a specific proposal_id.
+        Re-verifies proposal freshness and authoritative flight route before calling generate_dispatch.
+        """
+        pending = self.memory.get_pending()
+        if not pending:
+            return {"status": "NO_PENDING", "summary": "目前沒有待確認的簽派提案。"}
+        if pending.proposal_id != proposal_id:
+            return {"status": "PROPOSAL_MISMATCH", "summary": "簽派提案編號不符或已失效，未執行簽派。"}
+        if pending.is_expired():
+            self.memory.clear_pending()
+            return {"status": "PROPOSAL_EXPIRED", "summary": "該簽派提案已逾期，請重新查詢航班後再試。"}
+
+        # Always verify flight against authoritative route DB before writing
+        route_check = query_flight_route_by_number(pending.flight_number, user_context=user_context)
+        if not route_check or route_check.get("status") != "SUCCESS":
+            self.memory.clear_pending()
+            return {
+                "status": "ROUTE_NOT_FOUND",
+                "summary": f"長榮航網查無航班 **{pending.flight_number}**，已中止簽派。",
+            }
+        r_info = route_check.get("route") or {}
+        dep = r_info.get("dep") or route_check.get("dep") or pending.dep_icao
+        arr = r_info.get("arr") or route_check.get("arr") or pending.arr_icao
+        raw_ac = str(r_info.get("aircraft") or route_check.get("aircraft") or pending.aircraft_type or "B789")
+        ac = re.split(r"[,/|]+", raw_ac)[0].strip() or "B789"
+        flt_num = route_check.get("flight_number") or pending.flight_number
+
+        ofp_result = generate_dispatch(
+            flight_number=flt_num,
+            aircraft_type=ac,
+            dep_icao=dep,
+            arr_icao=arr,
+            user_context=user_context,
+        )
+        self._last_ofp_info = ofp_result.get("simbrief_data")
+        if ofp_result.get("status") in ("SUCCESS", "SUCCESS_INTERNAL_DISPATCH"):
+            self.memory.clear_pending()
+        return ofp_result
+
     def _handle_in_chat_auth_and_hitl(
         self,
         user_text: str,
@@ -311,6 +367,27 @@ class BRVAAgent:
 
         # Human-in-the-Loop (HITL) Pending Dispatch Check
         pending = self.memory.get_pending()
+        if pending and pending.is_expired():
+            self.memory.clear_pending()
+            pending = None
+
+        # In two_stage_llm mode: NO regex/keyword negation or affirmation scanning.
+        # Free-text replies go through a compact 3-way LLM classifier (confirm | cancel | modify).
+        if self.routing_mode == "two_stage_llm":
+            if pending:
+                pending_desc = f"{pending.flight_number} ({pending.dep_icao}->{pending.arr_icao}, {pending.aircraft_type}, proposal_id={pending.proposal_id})"
+                action = self.planner.classify_hitl_action(user_text, pending_desc, self.llm)
+                if action == "cancel":
+                    res = self.cancel_pending_dispatch(pending.proposal_id)
+                    self._add_trace_thought("HITL 狀態轉移 (Cancel)", f"LLM 分類為 cancel，清除提案 {pending.proposal_id}")
+                    return self._finish_run(res["summary"], return_trace, {"mode": "hitl_cancelled", "provider": getattr(self.llm, "provider_name", "offline"), "model": getattr(self.llm, "model_name", "unknown"), "routing_mode": self.routing_mode, "tool_calls": 0, "llm_calls": 1, "reflection_retries": 0, "elapsed_ms": (time.perf_counter() - start_time) * 1000})
+                if action == "confirm":
+                    self._add_trace_thought("HITL 狀態轉移 (Confirm)", f"LLM 分類為 confirm，核驗並執行提案 {pending.proposal_id}")
+                    res = self.confirm_pending_dispatch(pending.proposal_id, user_context=user_context)
+                    return self._finish_run(res.get("summary") or str(res), return_trace, {"mode": "hitl_dispatch", "provider": getattr(self.llm, "provider_name", "offline"), "model": getattr(self.llm, "model_name", "unknown"), "routing_mode": self.routing_mode, "tool_calls": 1, "llm_calls": 1, "reflection_retries": 0, "elapsed_ms": (time.perf_counter() - start_time) * 1000})
+                # action == "modify": fall through to normal two-stage planner
+            return None
+
         flt_in_text = re.search(r'\b(BR\s*\d+|EVA\s*\d+|\b\d{1,4}\b)\b', user_text, re.IGNORECASE)
         if flt_in_text and pending:
             candidate_flt = flt_in_text.group(1).replace(" ", "").upper()
@@ -414,8 +491,96 @@ class BRVAAgent:
         args = dict(step.args or {})
         prev_dep_step = args.pop("_from_step", None)
 
-        # Deterministic Safety Guardrail: NEVER allow dispatch under negated intent (even if LLM proposed it!)
+        # Hard State-Machine Guardrails for generate_dispatch
         if tool_name in ("generate_dispatch", "generate_simbrief_dispatch"):
+            # Path 1: two_stage_llm NEVER scans free-text negation keywords AND NEVER writes directly in 1 turn.
+            # It ALWAYS verifies the flight against the authoritative route DB and stages a PendingDispatch draft.
+            if self.routing_mode == "two_stage_llm":
+                cand_flt = str(args.get("flight_number") or "").strip().upper()
+                route_check = None
+                if prev_dep_step is not None:
+                    prev_res = step_results_by_id.get(prev_dep_step)
+                    if isinstance(prev_res, dict) and prev_res.get("status") == "SUCCESS":
+                        route_check = prev_res
+                if route_check is None and cand_flt:
+                    route_check = query_flight_route_by_number(cand_flt, user_context=user_context)
+                if not route_check or route_check.get("status") != "SUCCESS":
+                    self._guardrail_events.append("blocked_unknown_flight_dispatch")
+                    return ExecutionRecord(
+                        step_id=step.step_id,
+                        sub_goal="安全邊界：查無航班",
+                        tool_name=tool_name,
+                        args=args,
+                        status="ROUTE_NOT_FOUND",
+                        result={
+                            "success": False,
+                            "status": "ROUTE_NOT_FOUND",
+                            "summary": f"航網資料庫查無航班 **{cand_flt or '(未指定)'}**，已拒絕建立簽派提案。",
+                        },
+                    ), None
+
+                r_info = route_check.get("route") or {}
+                dep = r_info.get("dep") or route_check.get("dep")
+                arr = r_info.get("arr") or route_check.get("arr")
+                raw_ac = str(r_info.get("aircraft") or route_check.get("aircraft") or "B789")
+                ac = re.split(r"[,/|]+", raw_ac)[0].strip() or "B789"
+                est_time = r_info.get("flight_time") or route_check.get("flight_time") or "N/A"
+                flt_num = route_check.get("flight_number") or cand_flt
+
+                # Check mismatch if LLM passed hallucinated dep/arr
+                llm_dep = str(args.get("dep_icao") or "").strip().upper()
+                llm_arr = str(args.get("arr_icao") or "").strip().upper()
+                mismatch_note = ""
+                if (llm_dep and llm_dep != dep) or (llm_arr and llm_arr != arr):
+                    mismatch_note = f"\n*(已依官方航網校正起訖站：{dep} -> {arr})*"
+
+                # Check whether user already has an active dispatch (warn before overwrite)
+                replaces_flt = None
+                if user_context and user_context.is_authenticated:
+                    try:
+                        act = query_active_dispatch(user_context=user_context)
+                        if isinstance(act, dict) and act.get("has_active_dispatch") and isinstance(act.get("dispatch"), dict):
+                            replaces_flt = act["dispatch"].get("flightNumber")
+                    except Exception:
+                        pass
+
+                draft = PendingDispatch(
+                    flight_number=flt_num,
+                    dep_icao=dep,
+                    arr_icao=arr,
+                    aircraft_type=ac,
+                    recommended_runway=DEFAULT_RUNWAYS.get(arr, "16R"),
+                    estimated_time=est_time,
+                    replaces_active_flight=replaces_flt,
+                )
+                self.memory.set_pending(draft)
+                self._guardrail_events.append("staged_dispatch_proposal")
+                overwrite_warn = f"\n- **注意**：確認後將覆蓋目前生效中的簽派單 `{replaces_flt}`。" if replaces_flt else ""
+                summary = (
+                    f"已建立簽派提案（尚未寫入 CrewCenter），請確認後再執行：{mismatch_note}\n"
+                    f"- 提案編號：`{draft.proposal_id}`\n"
+                    f"- 航班：`{flt_num}`（{dep} -> {arr}，機型 `{ac}`，航程 `{est_time}`）{overwrite_warn}\n\n"
+                    f"請點擊介面上的 **「確認簽派」** 或 **「取消提案」** 按鈕（CLI 可直接輸入確認/取消）。"
+                )
+                self._add_trace_thought(
+                    "狀態機安全護欄 (Proposal Staging)",
+                    f"已攔截單輪直接寫入，改為建立 PendingDispatch 提案 `{draft.proposal_id}` 等待明確確認。"
+                )
+                return ExecutionRecord(
+                    step_id=step.step_id,
+                    sub_goal="建立待確認簽派提案（未直接寫入）",
+                    tool_name=tool_name,
+                    args={"flight_number": flt_num, "dep_icao": dep, "arr_icao": arr, "aircraft_type": ac},
+                    status="AWAITING_CONFIRMATION",
+                    result={
+                        "success": True,
+                        "status": "AWAITING_CONFIRMATION",
+                        "proposal_id": draft.proposal_id,
+                        "summary": summary,
+                    },
+                ), None
+
+            # Path 2: Legacy/hybrid/llm_first behavior (preserves existing A3 tests 100%)
             if is_negated_intent(self._current_user_text, ["簽派", "派飛", "dispatch", "放行", "開單"]):
                 self._guardrail_events.append("blocked_negated_dispatch")
                 self.memory.clear_pending()
@@ -691,9 +856,13 @@ class BRVAAgent:
         if early_res is not None:
             return early_res
 
-        # 1. Pure Greetings Check (only when no operational clauses/entities exist)
+        # 1. Pure Greetings Check (only in non-two_stage_llm modes; two_stage_llm delegates all languages to LLM)
         greeting_prefixes = ["你好", "您好", "哈囉", "hello", "hi", "早安", "午安", "晚安"]
-        if any(user_text.lower().startswith(g) or user_text.lower() == g for g in greeting_prefixes) and not self.planner._has_distinct_intent_marker(user_text):
+        if (
+            self.routing_mode != "two_stage_llm"
+            and any(user_text.lower().startswith(g) or user_text.lower() == g for g in greeting_prefixes)
+            and not self.planner._has_distinct_intent_marker(user_text)
+        ):
             self._add_trace_thought("民航副駕駛登機報到", "偵測到座艙問候語，提供長榮簽派副駕指引與核心功能快速提示。")
             greeting_resp = (
                 "機長您好！我是您的 AI 簽派副駕與考核助理。請問今天需要為您查詢航線、解析目的地天氣，還是審查飛行黑盒子紀錄？\n\n"
@@ -757,6 +926,7 @@ class BRVAAgent:
                         "llm_latency_ms": round(total_llm_latency_ms, 2),
                         "json_parse_ok": plan.json_parse_ok,
                         "used_fallback": plan.used_fallback,
+                        "selected_domains": list(plan.selected_domains),
                         "llm_proposed_tools": list(plan.llm_proposed_tools),
                         "guardrail_events": list(self._guardrail_events),
                         "reflection_retries": reflection_retries,
@@ -890,6 +1060,7 @@ class BRVAAgent:
                 "llm_latency_ms": round(total_llm_latency_ms, 2),
                 "json_parse_ok": plan.json_parse_ok,
                 "used_fallback": plan.used_fallback,
+                "selected_domains": list(plan.selected_domains),
                 "llm_proposed_tools": list(plan.llm_proposed_tools),
                 "guardrail_events": list(self._guardrail_events),
                 "reflection_retries": reflection_retries,
@@ -948,6 +1119,7 @@ class BRVAAgent:
                         "llm_latency_ms": round(total_llm_latency_ms, 2),
                         "json_parse_ok": plan.json_parse_ok,
                         "used_fallback": plan.used_fallback,
+                        "selected_domains": list(plan.selected_domains),
                         "llm_proposed_tools": list(plan.llm_proposed_tools),
                         "guardrail_events": list(self._guardrail_events),
                         "reflection_retries": 0,

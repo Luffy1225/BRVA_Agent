@@ -330,10 +330,14 @@ def _load_dataset(dataset_key: str) -> List[Dict[str, Any]]:
     core = json.loads((exp_dir / "test_dataset.json").read_text(encoding="utf-8"))
     adv_path = exp_dir / "adversarial_llm_dataset.json"
     adv = json.loads(adv_path.read_text(encoding="utf-8")) if adv_path.exists() else []
+    ce_path = exp_dir / "counterexample_multilingual_dataset.json"
+    ce = json.loads(ce_path.read_text(encoding="utf-8")) if ce_path.exists() else []
     if dataset_key == "core20":
         return core
     if dataset_key == "adversarial10":
         return adv
+    if dataset_key == "counterexample8":
+        return ce
     return core + adv
 
 
@@ -513,8 +517,8 @@ def run_legacy_before_after():
 def main():
     parser = argparse.ArgumentParser(description="BRVA Agent Controlled Experiment Runner (A3 & A4)")
     parser.add_argument("--provider", choices=["offline", "ollama", "gemini"], default=None)
-    parser.add_argument("--routing-mode", choices=["hybrid", "llm_first", "deterministic"], default="hybrid")
-    parser.add_argument("--dataset", choices=["core20", "adversarial10", "all30"], default="all30")
+    parser.add_argument("--routing-mode", choices=["two_stage_llm", "hybrid", "llm_first", "deterministic"], default="hybrid")
+    parser.add_argument("--dataset", choices=["core20", "adversarial10", "counterexample8", "all30"], default="all30")
     parser.add_argument("--model", default="")
     parser.add_argument("--base-url", default="")
     parser.add_argument("--timeout", type=float, default=90.0)

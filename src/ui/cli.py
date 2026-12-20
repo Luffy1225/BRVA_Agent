@@ -242,6 +242,18 @@ def main():
 
             response = agent.run(user_input, verbose=True)
             print(f"\n🤖 簽派副駕:\n{response}\n")
+            pending = agent.memory.get_pending()
+            if pending and not pending.is_expired() and is_interactive:
+                ans = input(
+                    f"👉 待確認提案 [{pending.proposal_id}] {pending.flight_number} "
+                    f"({pending.dep_icao}->{pending.arr_icao})，是否立即執行簽派？[y/N]: "
+                ).strip().lower()
+                if ans == "y":
+                    res = agent.confirm_pending_dispatch(pending.proposal_id)
+                    print(f"\n{res.get('summary') or res}\n")
+                elif ans == "n":
+                    res = agent.cancel_pending_dispatch(pending.proposal_id)
+                    print(f"\n{res.get('summary') or res}\n")
             print("-" * 70)
 
         except (KeyboardInterrupt, EOFError):
