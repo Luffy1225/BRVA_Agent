@@ -94,7 +94,7 @@ switch ($Mode) {
     }
     "--test" {
         Ensure-Image
-        Write-Host "[TEST 1/3] Full Unit Test Suite (151 tests)..."
+        Write-Host "[TEST 1/3] Full Unit Test Suite (157 tests)..."
         podman run --rm $ImageName python -m unittest discover tests -p "test_*.py"
         if ($LASTEXITCODE -ne 0) { exit 1 }
         Write-Host "[TEST 2/3] End-to-End Demo Scenarios (14 scenarios)..."

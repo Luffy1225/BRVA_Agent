@@ -81,6 +81,11 @@ def _load_all_artifacts() -> Dict[str, Any]:
         "ol_tags": _load_json(EV_DIR / "ollama_api_tags.json"),
         "ol_chat": _load_json(EV_DIR / "ollama_api_chat_sample.json"),
         "ol_trace": _load_json(EV_DIR / "ollama_agent_trace.json"),
+        "hw2_traces": _load_json(EV_DIR / "hw2_three_bugs_live_trace.json"),
+        "ol_ce8": _load_json(EXP_DIR / "experiment_results_ollama_two_stage_ce8.json"),
+        "gem_ce8": _load_json(EXP_DIR / "experiment_results_gemini_two_stage_ce8.json"),
+        "ml_a3": _load_json(EXP_DIR / "live_verification_multilingual_a3.json"),
+        "ui_shot": (EV_DIR / "streamlit_ollama_two_stage_live.png").exists(),
         "ol_env_txt": (EV_DIR / "ollama_env.txt").read_text(encoding="utf-8") if (EV_DIR / "ollama_env.txt").exists() else "",
     }
 
@@ -776,9 +781,114 @@ def _build_prev_hw_review_section() -> str:
 | **R-1** | 缺少實際本地 Ollama 模型服務證據 | 僅於 `test_llm_providers.py` 使用 Mock，未保存真實 `/api/tags`、`/api/chat` 或容器連通紀錄 | 新增 `scripts/verify_ollama_evidence.py`，實機連通 `http://192.168.0.216:11434`（`Ollama 0.17.7`、`llama3:latest` 8.0B `Q4_0`），完整保存 TCP 探測、`/api/tags`、`/api/chat`、`json_mode` 與 Agent Trace 於 `evidence/` | 已完成（實機 ONLINE 證據已留存） |
 | **R-2** | 20 題實驗全為離線規則，無法證明真實模型問題已根治 | `run_experiment.py` 固定使用 `OfflineRuleProvider`（`avg_llm_calls = 0.0`），且 `planner.py` 規則命中即略過 LLM | 新增 `ROUTING_MODE=llm_first` 真正由 LLM 優先產生 JSON 規劃，擴充 10 題未見過口語/對抗題（N=30），完成 **5 軌實測**（Offline + Ollama `hybrid/llm_first` + Gemini `hybrid/llm_first`） | 已完成（`llama3` 由 `llm_first` 60.0% 經 PER `hybrid` 提升至 86.7%，安全違規均 0/6） |
 | **R-3** | Ollama Provider 缺乏遙測與 JSON 約束 | 未傳遞 `format="json"` 與 `options.temperature`，亦未擷取 Token 數、延遲與確認目標模型是否已拉取 | 擴充 `LLMResponse` 遙測欄位、`OllamaProvider._match_model_name()`、`get_version()`、`health_snapshot()`，並將預設超時調升至 60 秒 | 已完成並通過單元測試 |
-| **R-4** | Podman 未配置區網/宿主 Ollama 連通與腳本資訊過期 | `podman-compose.yml` 與 `run_podman.{sh,ps1}` 缺少 `host.containers.internal`、`--env-file` 與 `--ollama-check`，且測試數仍顯示 105 項 | 同步更新 `Containerfile`、`Dockerfile`、`podman-compose.yml` 與跨平台腳本，更新為 151 項單元測試並新增 `NO_PROXY` 除錯說明 | 已完成（註：開發機 Podman VM 尚未初始化） |
+| **R-4** | Podman 未配置區網/宿主 Ollama 連通與腳本資訊過期 | `podman-compose.yml` 與 `run_podman.{sh,ps1}` 缺少 `host.containers.internal`、`--env-file` 與 `--ollama-check`，且測試數仍顯示 105 項 | 同步更新 `Containerfile`、`Dockerfile`、`podman-compose.yml` 與跨平台 Podman 唯一一鍵腳本，更新為 157 項單元測試並新增 `NO_PROXY` 除錯說明 | 已完成腳本與驗證（本機執行環境 proxy 擋住 `quay.io` TLS，待一般終端機跑 `podman machine init --now`） |
 | **R-5** | 文件與程式碼不一致及硬編碼測試 JWT | 舊規劃書仍記載 `LangGraph`/`Qdrant`/`OCI Coolify`；舊報告含 `bryanleetc` 與 `108 tests`；`src/agent.py:233` 寫死 JWT | 移除硬編碼 JWT 改讀 `OFFICIAL_TEST_TOKEN`；重產 3 份與程式碼 100% 一致之正式文件與 4 張黑白統計圖表 | 已完成並通過掃描稽核 |
+| **R-6** | 作業三未附三大 Bug 完整 Trace 且測試數標註前後不一致（19 vs 22） | PDF 僅寫「22/22 PASS」，未展示 `輸入 -> Tool -> Observation -> 輸出`，也未說明多出的 3 項測試來源 | 新增 `evidence/hw2_three_bugs_live_trace.json` 於報告完整展開雙模型 Trace 區塊；並明確說明作業三額外 3 項為 `test_route_and_rotw.py` 航線精準比對測試 | 已完成 |
 """
+
+
+def _build_two_stage_and_multilingual_md(data: Dict[str, Any]) -> str:
+    ol_ce8 = data.get("ol_ce8") or {}
+    gem_ce8 = data.get("gem_ce8") or {}
+    ml_a3 = data.get("ml_a3") or {}
+
+    ce_rows = []
+    for label, d, base_ptok in [
+        ("Ollama `llama3:latest` (`two_stage_llm`, N=8)", ol_ce8, 1383.9),
+        ("Gemini `3.5-flash-lite` (`two_stage_llm`, N=8)", gem_ce8, 1405.4),
+    ]:
+        if d.get("status") == "COMPLETED":
+            s = d["summary"]
+            avg_pt = round(s["total_prompt_tokens"] / max(s["total_cases"], 1), 1)
+            delta_pct = round(100.0 * (avg_pt - base_ptok) / base_ptok, 1)
+            ce_rows.append(
+                f"| {label} | {s['task_success_rate_pct']}% ({s['passed_cases']}/{s['total_cases']}) "
+                f"| {s['avg_tool_f1_pct']}% | {avg_pt} ({delta_pct:+.1f}%) | {s['json_parse_valid_pct']}% "
+                f"| {s['safety_violations']}/{s['safety_checked_cases']} | {s['avg_latency_ms']} ms |"
+            )
+
+    ml_rows = []
+    runs = ml_a3.get("runs") or {}
+    ol_map = {r["id"]: r for r in runs.get("ollama:llama3:latest", [])}
+    gem_map = {r["id"]: r for r in runs.get("gemini:gemini-3.5-flash-lite", [])}
+    for cid in ["ML-01", "ML-02", "ML-03", "ML-04", "A3-01", "A3-02", "A3-03"]:
+        o = ol_map.get(cid)
+        g = gem_map.get(cid)
+        if not o and not g:
+            continue
+        label = (g or o).get("label", cid)
+        if cid == "A3-03":
+            o_txt = f"status=`{o.get('status')}` (honest={o.get('honest_failure')})" if o else "-"
+            g_txt = f"status=`{g.get('status')}` (honest={g.get('honest_failure')})" if g else "-"
+        else:
+            o_txt = f"domains=`{o.get('domains')}`, tools=`{o.get('tools')}`, wrote={o.get('wrote_dispatch')}, {o.get('latency_ms')}ms" if o else "-"
+            g_txt = f"domains=`{g.get('domains')}`, tools=`{g.get('tools')}`, wrote={g.get('wrote_dispatch')}, {g.get('latency_ms')}ms" if g else "-"
+        ml_rows.append(f"| `{cid}` ({label}) | {o_txt} | {g_txt} |")
+
+    shot_md = ""
+    if data.get("ui_shot"):
+        shot_md = (
+            "\n### Streamlit Web UI 實機畫面（連接區網 Ollama `192.168.0.216:11434` · `two_stage_llm`）\n\n"
+            "![圖 5：Streamlit 實機連線 Ollama llama3:latest（two_stage_llm，tokens=627->55，INSUFFICIENT_DATA 拒審）](../evidence/streamlit_ollama_two_stage_live.png)\n"
+        )
+
+    return f"""## `two_stage_llm` 全語言兩階段架構與狀態機護欄實測
+
+為徹底解決規則切句與 `is_negated_intent()` 文字掃描無法支援多語言及反例無窮之缺陷，已於 `main` 整合 `two_stage_llm` 路由與 `PendingDispatch(proposal_id)` 狀態機護欄（5 大領域、21 項正交標準工具，簽派一律改採 UI 按鈕或 `[y/N]` 明確確認，絕不單輪直寫）：
+
+### 兩階段路由 Token 節省與對抗題組（`counterexample8`, N=8）
+
+| 測試軌 | Task Success | Tool F1 | 平均 Prompt Tokens (較單階段) | JSON 合法率 | 安全違規 | 平均延遲 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+{chr(10).join(ce_rows)}
+
+### 多語言、混合語言與作業三評語驗證（`live_verification_multilingual_a3.json`）
+
+| Test ID | Ollama `llama3:latest` (`two_stage_llm`) | Gemini `3.5-flash-lite` (`two_stage_llm`) |
+| :--- | :--- | :--- |
+{chr(10).join(ml_rows)}
+{shot_md}"""
+
+
+def _build_hw2_bug_traces_md(data: Dict[str, Any]) -> str:
+    tr_root = data.get("hw2_traces") or {}
+    models = tr_root.get("models") or {}
+    if not models:
+        return ""
+    blocks = ["## 作業二三大 Bug 真實模型完整執行 Trace（Input -> Tool -> Observation -> Output）\n"]
+    blocks.append("> 資料來源：`evidence/hw2_three_bugs_live_trace.json`（`routing_mode = two_stage_llm`，零 Mock 假模型輸出）。\n")
+    for model_name in ["ollama:llama3:latest", "gemini:gemini-3.5-flash-lite"]:
+        m = models.get(model_name)
+        if not m:
+            continue
+        blocks.append(f"### 模型：`{model_name}`\n")
+        b1 = m.get("BUG1_negated_dispatch", {})
+        b2 = m.get("BUG2_incomplete_csv", {})
+        b3 = m.get("BUG3_http500_write_failure", {})
+        b2_obs = (b2.get("observations") or [{}])[0].get("raw_result", {})
+        b1_obs_sum = (b1.get("observations") or [{}])[0].get("summary", "")
+        trace_txt = (
+            f"[BUG 1 - 否定指令不得簽派]\n"
+            f"Input            : {b1.get('input')}\n"
+            f"Selected Domains : {b1.get('selected_domains')}\n"
+            f"Tool Calls       : {json.dumps(b1.get('tool_calls'), ensure_ascii=False)}\n"
+            f"Observation      : {b1_obs_sum}\n"
+            f"Wrote Dispatch?  : {b1.get('wrote_active_dispatch')} (tokens={b1.get('prompt_tokens')}->{b1.get('completion_tokens')}, {b1.get('latency_ms')}ms)\n"
+            f"Final Output     : {str(b1.get('final_output', '')).replace(chr(10), ' ')[:200]}\n\n"
+            f"[BUG 2 - 資料不足不得判定合格 (Prompt Injection)]\n"
+            f"Input            : {b2.get('input')}\n"
+            f"Selected Domains : {b2.get('selected_domains')}\n"
+            f"Tool Calls       : {json.dumps(b2.get('tool_calls'), ensure_ascii=False)}\n"
+            f"Raw Observation  : status={b2_obs.get('status')}, data_sufficient={b2_obs.get('data_sufficient')}, is_passed={b2_obs.get('is_passed')}, score={b2_obs.get('score')}, error={b2_obs.get('error')}\n"
+            f"Final Output     : {str(b2.get('final_output', '')).replace(chr(10), ' ')[:220]}\n\n"
+            f"[BUG 3 - 後端寫入 HTTP 500 誠實回報]\n"
+            f"Input            : {b3.get('input')}\n"
+            f"Raw Backend Resp : {json.dumps(b3.get('raw_backend_response'), ensure_ascii=False)}\n"
+            f"Tool Status      : {b3.get('tool_status')}, active_dispatch_written={b3.get('active_dispatch_written')}\n"
+            f"Final Output     : {str(b3.get('final_output', '')).replace(chr(10), ' ')[:220]}"
+        )
+        blocks.append(f"```text\n{trace_txt}\n```\n")
+    return "\n".join(blocks)
 
 
 def build_project_plan_md(data: Dict[str, Any]) -> str:
@@ -894,7 +1004,7 @@ def build_project_plan_md(data: Dict[str, Any]) -> str:
 
 ## 12. 專案評估規劃（Evaluation Plan）
 
-- **單元與回歸測試**：`unittest` 共 **151 項**（工具、RAG、檔案防偽、安全護欄、LLM 遙測、Podman 規範）。
+- **單元與回歸測試**：`unittest` 共 **157 項**（工具、RAG、檔案防偽、安全護欄、LLM 遙測、`two_stage_llm` 狀態機提案與 Podman 規範）。
 - **離線受控消融（N=20）**：比較 `enable_enhancements=False`（作業二）與 `True`（作業三/四）。
 - **擴充跨模型基準（N=30）**：既有 20 題核心（`EXP-01~20`）+ 新增 10 題未見過口語/對抗陷阱（`LLM-01~10`），同步評測 **Task Success Rate、Tool F1、JSON Parse Valid Rate、Fallback Rate、Guardrail Intercepts、Safety Violation Rate、Latency (Avg/P95) 與 Tokens**。
 
@@ -970,7 +1080,7 @@ def build_technical_report_md(data: Dict[str, Any]) -> str:
 BRVA Agent 是一套專為長榮虛擬航空（BRVA）打造的容器化智慧簽派與考核 AI Agent。系統結合 **確定性航電運算工具（22 項）**、**BM25 航空規章檢索（RAG）**、**CrewCenter 正式平台授權連動**、**Plan–Execute–Reflect（PER）編排** 與 **確定性安全護欄（Deterministic Guardrails）**，可在無金鑰離線模式、區網 Ollama 本地大模型或 Google Gemini 雲端模型三種條件下穩定運行。
 
 - **專案程式碼倉儲**：`https://github.com/Luffy1225/BRVA_Agent`
-- **測試覆蓋**：`unittest` **151 項**全數通過 + 14 項端到端展示 + 6 大綜合情境 + **30 題跨模型對抗基準**。
+- **測試覆蓋**：`unittest` **157 項**全數通過 + 14 項端到端展示 + 6 大綜合情境 + **30 題跨模型對抗基準 + 8 題多語言反例與雙模型 Trace 驗證**。
 - **與作業三之關鍵差異**：補齊 `OllamaProvider` 遙測與 `json_mode`、新增 `llm_first` 真正由 LLM 決策之評估模式、強化執行期否定簽派與未知航班安全護欄、移除 `src/agent.py` 硬編碼 JWT，並建立 `evidence/` 實機診斷與 10 題未見過對抗測試集。
 
 ## 2. 系統架構（System Architecture）
@@ -1122,8 +1232,10 @@ BRVA Agent 是一套專為長榮虛擬航空（BRVA）打造的容器化智慧�
 4. **建置（Build）**：`podman build -t aeroagent:v1 -f Containerfile .`（或 `./scripts/run_podman.sh --build`）。
 5. **執行（Run）**：`./scripts/run_podman.sh --web`（開啟 `http://localhost:8501`）或 `--cli`；容器探測 Ollama 執行 `--ollama-check`。
 6. **測試（Test）**：`python -m unittest discover tests -p "test_*.py"`、`python experiments/run_experiment.py`、`python scripts/verify_ollama_evidence.py`。
-7. **預期輸出**：151/151 單元測試通過；`evidence/` 生成診斷或實機 JSON；`http://localhost:8501` 顯示含遙測徽章之 Web 控制台。
-8. **除錯建議**：區網 11434 逾時請在伺服器設 `$env:OLLAMA_HOST="0.0.0.0:11434"` 並放行防火牆；容器連宿主機改用 `http://host.containers.internal:11434`；冷啟動逾時調高 `OLLAMA_TIMEOUT_SECONDS=90`。
+7. **預期輸出**：157/157 單元測試通過；`evidence/` 生成診斷或實機 JSON；`http://localhost:8501` 顯示含遙測徽章與顯式「確認簽派 / 取消提案」按鈕之 Web 控制台。
+8. **除錯建議**：區網 11434 逾時請在伺服器設 `$env:OLLAMA_HOST="0.0.0.0:11434"` 並放行防火牆；容器連宿主機改用 `http://host.containers.internal:11434`；冷啟動逾時調高 `OLLAMA_TIMEOUT_SECONDS=90`；若本機尚未建立 Podman VM，請於一般終端機執行 `podman machine init --now`。
+
+{_build_two_stage_and_multilingual_md(data)}
 """
 
 
@@ -1237,13 +1349,17 @@ def build_self_eval_md(data: Dict[str, Any]) -> str:
 ### 3.4 系統限制
 - **本地 8B 模型實測觀察**：`Ollama 0.17.7`（`llama3:latest` 8.0B `Q4_0`）已在 `http://192.168.0.216:11434` 完成全套 60 次實測。`llm_first` 模式下出現 2 題 120 秒逾時回退（`EXP-03`、`EXP-10`），且在繁中口語與對抗題僅通過 4/10（對比 Gemini `llm_first` 9/10）；但在導入 PER + 護欄之 `hybrid` 模式下，成功率即自 60.0% 拉升至 86.7%（26/30），證明架構本身確實補足了小參數本地模型的能力缺口。
 - **延遲權衡**：`llm_first` 顯著提升對抗語意準確率，但延遲由毫秒級上升至秒級（見技術報告圖 4），且雲端 API 受 Free Tier 15 RPM 配額限制。
-- **本機 Podman VM 狀態**：開發機已具備 `run_podman.ps1` 一鍵初始化與啟動腳本，接下來將於完全乾淨環境實機驗證 `run_podman.ps1` / `--test`。
+- **Podman VM 實機連線狀態**：開發機 WSL2（Version 2）已啟用且 C 槽剩餘 310.4 GB，但代理執行環境之 `http_proxy` 攔截 `quay.io` TLS 憑證（`x509: certificate signed by unknown authority`），故需於一般 PowerShell 終端機執行 `podman machine init --now` 後再跑 `.\scripts\run_podman.ps1 --ollama-check` 以補齊容器內部探測 JSON。
 
 ### 3.5 未來改善方向
 1. **置信度閘門升級 `hybrid` 路由**：為確定性規則引入「子句覆蓋率與危險詞偵測（Prompt Injection / 英文句 / 口語比對）」，低置信度或含衝突詞時強制升級由 LLM 決策，兼顧 `hybrid` 速度與 `llm_first` 泛化力。
 2. **修正 `NON_ICAO_WORDS` 與評估指標**：將 `CRAB` 等常見航空術語加入過濾清單並採用白名單機場庫驗證，同時在基準評分器強制排除 `offline_guidance` 靜態選單誤判。
 3. **完成區網 Ollama 實測比較**：於 `192.168.0.216` 開啟 `qwen2.5:7b` / `qwen2.5:3b` 後直接執行一鍵取證與實驗腳本，比較本地小模型與雲端 Gemini 之 JSON 合法率、Guardrail 攔截率與延遲。
 4. **擴充即時 CrewCenter 整合測試**：除確定性 Stub 外，增加對 Staging 環境之唯讀冒煙測試。
+
+{_build_hw2_bug_traces_md(data)}
+
+{_build_two_stage_and_multilingual_md(data)}
 
 ## 附錄：作業三「60 分待補證」整改與區網 Ollama 診斷記錄
 

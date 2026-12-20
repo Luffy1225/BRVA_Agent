@@ -83,7 +83,7 @@ case "$MODE" in
         ;;
     --test)
         ensure_image
-        echo "[TEST 1/3] Full Unit Test Suite (151 tests)..."
+        echo "[TEST 1/3] Full Unit Test Suite (157 tests)..."
         podman run --rm "$IMAGE_NAME" python -m unittest discover tests -p "test_*.py"
         echo "[TEST 2/3] End-to-End Demo Scenarios (14 scenarios)..."
         podman run --rm "$IMAGE_NAME" python scripts/demo_test_suite.py

@@ -175,7 +175,7 @@ podman compose up --build -d
 ## 六、 測試與評估指令（全部於 Podman 內執行）
 
 ```powershell
-# Windows 一鍵執行全部容器驗證（151 項單元測試 + 14 情境 Demo + 20 題 Before/After 對照）
+# Windows 一鍵執行全部容器驗證（157 項單元測試 + 14 情境 Demo + 20 題 Before/After 對照）
 .\scripts\run_podman.ps1 --test
 ```
 
@@ -187,7 +187,7 @@ podman compose up --build -d
 如需單獨於 Podman 容器內執行指定評測：
 
 ```bash
-# 單元測試（151 項）
+# 單元測試（157 項）
 podman run --rm aeroagent:v1 python -m unittest discover tests -p "test_*.py"
 
 # 30 題離線確定性基準
@@ -213,7 +213,7 @@ podman run --rm --env-file .env \
 | 執行項目 | 預期結果 |
 | :--- | :--- |
 | `.\scripts\run_podman.ps1` / `./scripts/run_podman.sh` | 自動建立/啟動 Podman VM（若需要）、產生 `.env`、建置映像、啟動容器並回報 `http://localhost:8501` 就緒 |
-| `--test`（單元測試） | `Ran 151 tests — OK` |
+| `--test`（單元測試） | `Ran 157 tests — OK` |
 | `--test`（20 題 Before/After） | `Task Success Rate: 35.0% -> 100.0% (+65.0%)`、`Tool F1: 70.3% -> 100.0% (+29.7%)` |
 | `--ollama-check` | 於容器內輸出連線診斷與 `evidence/` 檔案（主機離線時誠實回報 `UNREACHABLE`，不造假） |
 
@@ -269,5 +269,5 @@ BRVA_Agent/
 │   ├── demo_test_suite.py        # 14 項實戰情境展示
 │   └── test_comprehensive_scenarios.py
 ├── src/                          # PER 引擎、安全護欄、LLM 抽象層、22 項工具與 UI
-└── tests/                        # 151 項自動化單元測試
+└── tests/                        # 157 項自動化單元測試
 ```
