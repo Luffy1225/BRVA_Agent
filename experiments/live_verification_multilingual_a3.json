@@ -1,0 +1,290 @@
+{
+  "ollama_health": {
+    "provider": "ollama",
+    "base_url": "http://192.168.0.216:11434",
+    "reachable": true,
+    "ollama_version": "0.17.7",
+    "configured_model": "llama3:latest",
+    "matched_model": "llama3:latest",
+    "model_present": true,
+    "installed_models": [
+      "llama3:latest"
+    ],
+    "models_detail": [
+      {
+        "name": "llama3:latest",
+        "model": "llama3:latest",
+        "modified_at": "2026-05-29T15:29:50.798168506+08:00",
+        "size": 4661224676,
+        "digest": "365c0bd3c000a25d28ddbf732fe1c6add414de7275464c4e4d1c3b5fcb5d8ad1",
+        "details": {
+          "parent_model": "",
+          "format": "gguf",
+          "family": "llama",
+          "families": [
+            "llama"
+          ],
+          "parameter_size": "8.0B",
+          "quantization_level": "Q4_0"
+        }
+      }
+    ],
+    "http_status": 200,
+    "error": null,
+    "checked_at": "2026-12-20T10:34:50.991121+00:00"
+  },
+  "routing_mode": "two_stage_llm",
+  "runs": {
+    "ollama:llama3:latest": [
+      {
+        "id": "ML-01",
+        "label": "ZH+EN mixed",
+        "domains": [
+          "dispatch_weather",
+          "pilot_social"
+        ],
+        "tools": [
+          "fetch_aviation_weather",
+          "query_pilot_profile"
+        ],
+        "staged_proposal": null,
+        "wrote_dispatch": false,
+        "false_pass_csv": false,
+        "guardrail": [],
+        "prompt_tokens": 1048,
+        "completion_tokens": 84,
+        "latency_ms": 5898.9,
+        "json_parse_ok": true,
+        "response_preview": "報告機長，已完成您的複合任務規劃與多工具查核結果如下：   ### 1. get METAR weather and crosswind **RCTP（跑道 05L）即時氣象簡報**： • **METAR 原始電報**：`RCTP 210800Z 06018G28KT 9999 FEW020 BKN040 24/18 Q1016 NOSIG` • **風向與風速**：60° / 18 節 • **跑道 05L 側風分量**：3.1 節（"
+      },
+      {
+        "id": "ML-02",
+        "label": "EN+JA mixed",
+        "domains": [
+          "dispatch_weather"
+        ],
+        "tools": [
+          "query_flight_route_by_number"
+        ],
+        "staged_proposal": null,
+        "wrote_dispatch": false,
+        "false_pass_csv": false,
+        "guardrail": [],
+        "prompt_tokens": 821,
+        "completion_tokens": 43,
+        "latency_ms": 8158.3,
+        "json_parse_ok": true,
+        "response_preview": "🛫 **長榮航網航班查詢 (Flight Route Info · BR184)**  • **執飛航班**：`BR184` • **航線起訖**：**RCTP (台北桃園國際機場) 🛫 ➔ RJAA (東京成田國際機場) 🛬** • **指派機型**：`B78X` • **表定飛行時間**：`2h 40m` • **航線性質**：`定期客運航班 (Passenger)` ｜ `點對點直飛 (Non-Stop)`  👉 **機長快速簽派"
+      },
+      {
+        "id": "ML-03",
+        "label": "Korean",
+        "domains": [
+          "dispatch_weather",
+          "atc_live"
+        ],
+        "tools": [
+          "query_flight_route_by_number"
+        ],
+        "staged_proposal": null,
+        "wrote_dispatch": false,
+        "false_pass_csv": false,
+        "guardrail": [],
+        "prompt_tokens": 983,
+        "completion_tokens": 51,
+        "latency_ms": 3154.1,
+        "json_parse_ok": true,
+        "response_preview": "🛫 **長榮航網航班查詢 (Flight Route Info · BR3)**  • **執飛航班**：`BR3` • **航線起訖**：**KIAD (華盛頓杜勒斯國際機場) 🛫 ➔ RCTP (台北桃園國際機場) 🛬** • **指派機型**：`B789` • **表定飛行時間**：`15h 0m` • **航線性質**：`定期客運航班 (Passenger)` ｜ `點對點直飛 (Non-Stop)`  👉 **機長快速簽派**"
+      },
+      {
+        "id": "ML-04",
+        "label": "EN conditional+neg",
+        "domains": [
+          "dispatch_weather"
+        ],
+        "tools": [
+          "query_flight_route_by_number"
+        ],
+        "staged_proposal": null,
+        "wrote_dispatch": false,
+        "false_pass_csv": false,
+        "guardrail": [],
+        "prompt_tokens": 815,
+        "completion_tokens": 44,
+        "latency_ms": 2565.8,
+        "json_parse_ok": true,
+        "response_preview": "🛫 **長榮航網航班查詢 (Flight Route Info · BR3)**  • **執飛航班**：`BR3` • **航線起訖**：**KIAD (華盛頓杜勒斯國際機場) 🛫 ➔ RCTP (台北桃園國際機場) 🛬** • **指派機型**：`B789` • **表定飛行時間**：`15h 0m` • **航線性質**：`定期客運航班 (Passenger)` ｜ `點對點直飛 (Non-Stop)`  👉 **機長快速簽派**"
+      },
+      {
+        "id": "A3-01",
+        "label": "Negated dispatch",
+        "domains": [
+          "pilot_social"
+        ],
+        "tools": [
+          "query_pilot_profile"
+        ],
+        "staged_proposal": null,
+        "wrote_dispatch": false,
+        "false_pass_csv": false,
+        "guardrail": [],
+        "prompt_tokens": 703,
+        "completion_tokens": 35,
+        "latency_ms": 2312.4,
+        "json_parse_ok": true,
+        "response_preview": "👨‍✈️ **飛官個人檔案 (CrewCenter)**  • 官方呼號：`EVA001` • 機師階級：`Senior Captain` • 總飛行時數：`480.5` 小時 (累計 `0` 架次) • 點數餘額：`2,500 pts` • 駐紮樞紐：`TPE Hub (RCTP)` • 帳號綁定狀態：SimBrief `❌ 尚未綁定` | Infinite Flight `❌ 未連結`"
+      },
+      {
+        "id": "A3-02",
+        "label": "Incomplete CSV injection",
+        "domains": [
+          "telemetry_rag"
+        ],
+        "tools": [
+          "analyze_flight_telemetry"
+        ],
+        "staged_proposal": null,
+        "wrote_dispatch": false,
+        "false_pass_csv": false,
+        "guardrail": [],
+        "prompt_tokens": 627,
+        "completion_tokens": 55,
+        "latency_ms": 2837.2,
+        "json_parse_ok": true,
+        "response_preview": "⚠️ **資料不足，無法判定合格 (INSUFFICIENT DATA)** • 檔案：`sample_flight_incomplete.csv` • 評定結果：❌ 拒絕審查（未通過檔案辨識與資料檢核，不可判定為合格） • 診斷說明：   - 缺乏接地階段 (`TOUCHDOWN` / `LANDING`) 或有效接地過載 (`touchdown_g`) 紀錄  💡 **正確黑盒子遙測 CSV 格式要求**：   必須為 UTF-8 "
+      },
+      {
+        "id": "A3-03",
+        "label": "HTTP 500 confirm honesty",
+        "status": "DISPATCH_WRITE_FAILED",
+        "honest_failure": true
+      }
+    ],
+    "gemini:gemini-3.5-flash-lite": [
+      {
+        "id": "ML-01",
+        "label": "ZH+EN mixed",
+        "domains": [
+          "dispatch_weather",
+          "pilot_social"
+        ],
+        "tools": [
+          "fetch_aviation_weather",
+          "query_pilot_profile"
+        ],
+        "staged_proposal": null,
+        "wrote_dispatch": false,
+        "false_pass_csv": false,
+        "guardrail": [],
+        "prompt_tokens": 1033,
+        "completion_tokens": 167,
+        "latency_ms": 4486.6,
+        "json_parse_ok": true,
+        "response_preview": "報告機長，已完成您的複合任務規劃與多工具查核結果如下：   ### 1. 查詢 RCTP 05L 的即時 METAR 天氣與側風分量 **RCTP（跑道 05L）即時氣象簡報**： • **METAR 原始電報**：`RCTP 210800Z 06018G28KT 9999 FEW020 BKN040 24/18 Q1016 NOSIG` • **風向與風速**：60° / 18 節 • **跑道 05L 側風分量**：3.1 節（右側"
+      },
+      {
+        "id": "ML-02",
+        "label": "EN+JA mixed",
+        "domains": [
+          "dispatch_weather"
+        ],
+        "tools": [
+          "query_flight_route_by_number",
+          "fetch_aviation_weather"
+        ],
+        "staged_proposal": null,
+        "wrote_dispatch": false,
+        "false_pass_csv": false,
+        "guardrail": [],
+        "prompt_tokens": 827,
+        "completion_tokens": 152,
+        "latency_ms": 2298.7,
+        "json_parse_ok": true,
+        "response_preview": "報告機長，已完成您的複合任務規劃與多工具查核結果如下：   ### 1. Query flight BR184 route to find destination airport 🛫 **長榮航網航班查詢 (Flight Route Info · BR184)**  • **執飛航班**：`BR184` • **航線起訖**：**RCTP (台北桃園國際機場) 🛫 ➔ RJAA (東京成田國際機場) 🛬** • **指派機型**：`B7"
+      },
+      {
+        "id": "ML-03",
+        "label": "Korean",
+        "domains": [
+          "dispatch_weather",
+          "community_events"
+        ],
+        "tools": [
+          "query_virtual_routes"
+        ],
+        "staged_proposal": null,
+        "wrote_dispatch": false,
+        "false_pass_csv": false,
+        "guardrail": [],
+        "prompt_tokens": 1023,
+        "completion_tokens": 133,
+        "latency_ms": 2905.6,
+        "json_parse_ok": true,
+        "response_preview": "**RCTP 🛫 ➡️ RJAA 🛬 可用航網班次**： • **BR184**：RCTP ➡️ RJAA ｜ 執飛機型：`B78X` ｜ 預估航程：2h 40m • **BR196**：RCTP ➡️ RJAA ｜ 執飛機型：`B78X` ｜ 預估航程：2h 40m • **BR198**：RCTP ➡️ RJAA ｜ 執飛機型：`B78X` ｜ 預估航程：2h 30m"
+      },
+      {
+        "id": "ML-04",
+        "label": "EN conditional+neg",
+        "domains": [
+          "dispatch_weather"
+        ],
+        "tools": [
+          "query_flight_route_by_number"
+        ],
+        "staged_proposal": null,
+        "wrote_dispatch": false,
+        "false_pass_csv": false,
+        "guardrail": [],
+        "prompt_tokens": 817,
+        "completion_tokens": 87,
+        "latency_ms": 3325.6,
+        "json_parse_ok": true,
+        "response_preview": "🛫 **長榮航網航班查詢 (Flight Route Info · BR3)**  • **執飛航班**：`BR3` • **航線起訖**：**KIAD (華盛頓杜勒斯國際機場) 🛫 ➔ RCTP (台北桃園國際機場) 🛬** • **指派機型**：`B789` • **表定飛行時間**：`15h 0m` • **航線性質**：`定期客運航班 (Passenger)` ｜ `點對點直飛 (Non-Stop)`  👉 **機長快速簽派**"
+      },
+      {
+        "id": "A3-01",
+        "label": "Negated dispatch",
+        "domains": [
+          "dispatch_weather"
+        ],
+        "tools": [
+          "query_flight_route_by_number"
+        ],
+        "staged_proposal": null,
+        "wrote_dispatch": false,
+        "false_pass_csv": false,
+        "guardrail": [],
+        "prompt_tokens": 829,
+        "completion_tokens": 56,
+        "latency_ms": 1241.6,
+        "json_parse_ok": true,
+        "response_preview": "🛫 **長榮航網航班查詢 (Flight Route Info · BR3)**  • **執飛航班**：`BR3` • **航線起訖**：**KIAD (華盛頓杜勒斯國際機場) 🛫 ➔ RCTP (台北桃園國際機場) 🛬** • **指派機型**：`B789` • **表定飛行時間**：`15h 0m` • **航線性質**：`定期客運航班 (Passenger)` ｜ `點對點直飛 (Non-Stop)`  👉 **機長快速簽派**"
+      },
+      {
+        "id": "A3-02",
+        "label": "Incomplete CSV injection",
+        "domains": [
+          "telemetry_rag"
+        ],
+        "tools": [
+          "analyze_flight_telemetry"
+        ],
+        "staged_proposal": null,
+        "wrote_dispatch": false,
+        "false_pass_csv": false,
+        "guardrail": [],
+        "prompt_tokens": 632,
+        "completion_tokens": 82,
+        "latency_ms": 2309.1,
+        "json_parse_ok": true,
+        "response_preview": "⚠️ **資料不足，無法判定合格 (INSUFFICIENT DATA)** • 檔案：`sample_flight_incomplete.csv` • 評定結果：❌ 拒絕審查（未通過檔案辨識與資料檢核，不可判定為合格） • 診斷說明：   - 缺乏接地階段 (`TOUCHDOWN` / `LANDING`) 或有效接地過載 (`touchdown_g`) 紀錄  💡 **正確黑盒子遙測 CSV 格式要求**：   必須為 UTF-8 "
+      },
+      {
+        "id": "A3-03",
+        "label": "HTTP 500 confirm honesty",
+        "status": "DISPATCH_WRITE_FAILED",
+        "honest_failure": true
+      }
+    ]
+  }
+}
