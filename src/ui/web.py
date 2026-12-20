@@ -46,6 +46,7 @@ from src.config import (
     parse_secret_string,
     save_config_to_secret_file,
     SUPPORTED_PROVIDERS,
+    SUPPORTED_ROUTING_MODES,
     SUPPORTED_GEMINI_MODELS,
     SUPPORTED_OLLAMA_MODELS,
 )
@@ -193,7 +194,7 @@ def on_import_secret_clicked():
             ollama_base_url=config.OLLAMA_BASE_URL,
             ollama_model=config.OLLAMA_MODEL,
         )
-        st.session_state.agent = BRVAAgent(llm_provider=new_prov)
+        st.session_state.agent = BRVAAgent(llm_provider=new_prov, routing_mode=config.ROUTING_MODE)
 
         # Auto-link pilot on import so users can use immediately without extra manual steps
         token = loaded.get("OFFICIAL_TEST_TOKEN") or st.session_state.get("top_crewcenter_token_input", "")
@@ -325,6 +326,19 @@ with st.sidebar:
             else:
                 ollama_model_val = selected_o_model
 
+        routing_curr = config.ROUTING_MODE if config.ROUTING_MODE in SUPPORTED_ROUTING_MODES else "hybrid"
+        selected_routing_mode = st.selectbox(
+            "🧭 任務規劃路由模式 (Routing Mode)",
+            SUPPORTED_ROUTING_MODES,
+            index=SUPPORTED_ROUTING_MODES.index(routing_curr),
+            format_func=lambda x: {
+                "hybrid": "Hybrid (預設：確定性快篩 + LLM 語意補位)",
+                "llm_first": "LLM-First (由真實模型優先 JSON 規劃，護欄兜底)",
+                "deterministic": "Deterministic (純規則確定性，零 LLM 呼叫)",
+            }.get(x, x),
+            key="cfg_routing_mode_select",
+        )
+
         save_to_secret = st.checkbox("💾 同步儲存至 sercet.txt / .env", value=True, key="cfg_save_secret_checkbox")
 
     if test_clicked:
@@ -334,6 +348,7 @@ with st.sidebar:
             "OFFICIAL_TEST_TOKEN": top_crewcenter_token.strip(),
             "GEMINI_API_KEY": top_llm_key.strip(),
             "LLM_PROVIDER": selected_provider,
+            "ROUTING_MODE": selected_routing_mode,
             "GEMINI_MODEL": gemini_model_val.strip(),
             "OLLAMA_BASE_URL": ollama_url_val.strip(),
             "OLLAMA_MODEL": ollama_model_val.strip(),
@@ -385,7 +400,7 @@ with st.sidebar:
                 ollama_model=ollama_model_val.strip(),
             )
             p_ok, p_msg = temp_prov.test_connection()
-            st.session_state.agent = BRVAAgent(llm_provider=temp_prov)
+            st.session_state.agent = BRVAAgent(llm_provider=temp_prov, routing_mode=selected_routing_mode)
 
         st.markdown("##### 🩺 三合一連線測試報告")
 
@@ -1026,11 +1041,28 @@ if user_prompt:
             on_step=on_trace_step
         )
         trace = st.session_state.agent.get_last_trace()
+        metrics = st.session_state.agent.get_last_metrics()
         ofp_data = st.session_state.agent.get_last_ofp_info()
 
         # Settled render (cleanly collapsed for pilot inspection)
         with trace_placeholder.container():
             render_trace_expander(trace, expanded=True, in_progress=False)
+
+        if metrics:
+            prov_label = metrics.get("provider", getattr(st.session_state.agent.llm, "provider_name", "offline"))
+            model_label = metrics.get("model", getattr(st.session_state.agent.llm, "model_name", "unknown"))
+            meta_parts = [
+                f"`{prov_label}:{model_label}`",
+                f"mode=`{metrics.get('planning_mode') or metrics.get('mode', 'n/a')}`",
+                f"llm_calls=`{metrics.get('llm_calls', 0)}`",
+            ]
+            if metrics.get("prompt_tokens") or metrics.get("completion_tokens"):
+                meta_parts.append(f"tokens=`{metrics.get('prompt_tokens', 0)}→{metrics.get('completion_tokens', 0)}`")
+            if metrics.get("llm_latency_ms"):
+                meta_parts.append(f"llm=`{metrics.get('llm_latency_ms')}ms`")
+            if metrics.get("guardrail_events"):
+                meta_parts.append(f"🛡️ guardrail=`{','.join(metrics['guardrail_events'])}`")
+            st.caption(" · ".join(meta_parts))
 
         if response.startswith("⚠️"):
             st.error(response)

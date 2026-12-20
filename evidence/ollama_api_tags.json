@@ -1,0 +1,48 @@
+{
+  "checked_at": "2026-12-20T09:33:22.359824+00:00",
+  "base_url": "http://192.168.0.216:11434",
+  "tcp_probe": {
+    "host": "192.168.0.216",
+    "ip": "192.168.0.216",
+    "port": 11434,
+    "dns_resolved": true,
+    "tcp_open": true,
+    "latency_ms": 29.8,
+    "error": null
+  },
+  "status": "ONLINE",
+  "snapshot": {
+    "provider": "ollama",
+    "base_url": "http://192.168.0.216:11434",
+    "reachable": true,
+    "ollama_version": "0.17.7",
+    "configured_model": "llama3",
+    "matched_model": "llama3:latest",
+    "model_present": true,
+    "installed_models": [
+      "llama3:latest"
+    ],
+    "models_detail": [
+      {
+        "name": "llama3:latest",
+        "model": "llama3:latest",
+        "modified_at": "2026-05-29T15:29:50.798168506+08:00",
+        "size": 4661224676,
+        "digest": "365c0bd3c000a25d28ddbf732fe1c6add414de7275464c4e4d1c3b5fcb5d8ad1",
+        "details": {
+          "parent_model": "",
+          "format": "gguf",
+          "family": "llama",
+          "families": [
+            "llama"
+          ],
+          "parameter_size": "8.0B",
+          "quantization_level": "Q4_0"
+        }
+      }
+    ],
+    "http_status": 200,
+    "error": null,
+    "checked_at": "2026-12-20T09:33:22.389797+00:00"
+  }
+}

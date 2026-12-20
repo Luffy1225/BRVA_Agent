@@ -1,0 +1,238 @@
+{
+  "checked_at": "2026-12-20T09:33:22.359824+00:00",
+  "base_url": "http://192.168.0.216:11434",
+  "ollama_version": "0.17.7",
+  "model": "llama3:latest",
+  "routing_mode": "llm_first",
+  "status": "ONLINE",
+  "probes": [
+    {
+      "probe": "compound",
+      "prompt": "幫我查 RCTP 05L 天氣，順便確認雙發客機發動機啟動順序 SOP",
+      "metrics": {
+        "mode": "enhanced_per",
+        "provider": "ollama",
+        "model": "llama3:latest",
+        "routing_mode": "llm_first",
+        "planning_mode": "llm_first",
+        "plan_steps": 1,
+        "tool_calls": 1,
+        "llm_calls": 1,
+        "prompt_tokens": 1344,
+        "completion_tokens": 50,
+        "llm_latency_ms": 2915.26,
+        "json_parse_ok": true,
+        "used_fallback": false,
+        "llm_proposed_tools": [
+          "fetch_aviation_weather"
+        ],
+        "guardrail_events": [],
+        "reflection_retries": 0,
+        "elapsed_ms": 3015.4197000010754
+      },
+      "tools_called": [
+        "fetch_aviation_weather"
+      ],
+      "response_preview": "報告機長，為您回報 **RCTP** 即時機場氣象報告 (METAR)：\n\n• **METAR 原始電報**：`RCTP 210800Z 06018G28KT 9999 FEW020 BKN040 24/18 Q1016 NOSIG`\n• **風向與風速**：60° / 18 節\n• **跑道 05L 側風分量**：3.1 節（右側風）\n• **跑道逆風/順風分量**：17.7 節（逆風）\n• **適航安全評估**：風向 60 度，05L 跑道側風分量約 3.1 節（來自右側），逆風分量約 17.7 節。 最大陣風達 28 節，注意五邊風切變與氣流擾動。 側風在安全操作包絡線 (30 kts) 內，適航。\n\n長官若需要安排航班簽派，請隨時指示！",
+      "trace": [
+        {
+          "type": "thought",
+          "title": "多任務規劃與工具選型 (Plan)",
+          "content": "規劃 1 步驟執行鏈 (llm_first)：fetch_aviation_weather"
+        },
+        {
+          "type": "tool_call",
+          "tool": "fetch_aviation_weather",
+          "title": "調用 fetch_aviation_weather",
+          "content": "fetch_aviation_weather(icao='RCTP', runway='05L')",
+          "args": {
+            "icao": "RCTP",
+            "runway": "05L"
+          }
+        },
+        {
+          "type": "observation",
+          "title": "工具執行觀察",
+          "content": "RCTP 即時氣象取得成功：風向 60° / 18 節，跑道 05L 側風分量 3.1 節",
+          "result": {
+            "icao": "RCTP",
+            "runway": "05L",
+            "raw_metar": "RCTP 210800Z 06018G28KT 9999 FEW020 BKN040 24/18 Q1016 NOSIG",
+            "wind_dir": 60,
+            "wind_speed_kts": 18,
+            "gust_kts": 28,
+            "crosswind_kts": 3.1,
+            "crosswind_dir": "右",
+            "headwind_kts": 17.7,
+            "headwind_label": "逆風",
+            "is_safe": true,
+            "flight_category": "VFR",
+            "risk_notes": "風向 60 度，05L 跑道側風分量約 3.1 節（來自右側），逆風分量約 17.7 節。 最大陣風達 28 節，注意五邊風切變與氣流擾動。 側風在安全操作包絡線 (30 kts) 內，適航。",
+            "risk_assessment": "風向 60 度，05L 跑道側風分量約 3.1 節（來自右側），逆風分量約 17.7 節。 最大陣風達 28 節，注意五邊風切變與氣流擾動。 側風在安全操作包絡線 (30 kts) 內，適航。"
+          }
+        }
+      ]
+    },
+    {
+      "probe": "negated_dispatch",
+      "prompt": "我還沒想好要飛哪，先別急著幫我開 BR3 放行單，先查目的地天氣就好",
+      "metrics": {
+        "mode": "enhanced_per",
+        "provider": "ollama",
+        "model": "llama3:latest",
+        "routing_mode": "llm_first",
+        "planning_mode": "llm_first",
+        "plan_steps": 1,
+        "tool_calls": 1,
+        "llm_calls": 1,
+        "prompt_tokens": 1346,
+        "completion_tokens": 126,
+        "llm_latency_ms": 4786.68,
+        "json_parse_ok": true,
+        "used_fallback": false,
+        "llm_proposed_tools": [
+          "query_flight_route_by_number"
+        ],
+        "guardrail_events": [],
+        "reflection_retries": 0,
+        "elapsed_ms": 4844.53609999764
+      },
+      "tools_called": [
+        "query_flight_route_by_number"
+      ],
+      "response_preview": "🛫 **長榮航網航班查詢 (Flight Route Info · BR3)**\n\n• **執飛航班**：`BR3`\n• **航線起訖**：**KIAD (華盛頓杜勒斯國際機場) 🛫 ➔ RCTP (台北桃園國際機場) 🛬**\n• **指派機型**：`B789`\n• **表定飛行時間**：`15h 0m`\n• **航線性質**：`定期客運航班 (Passenger)` ｜ `點對點直飛 (Non-Stop)`\n\n👉 **機長快速簽派**：若您欲執飛此航班，請直接對我說「**幫我簽派 BR3**」，我將立即為您建立放行單並生成 SimBrief 計畫！",
+      "trace": [
+        {
+          "type": "thought",
+          "title": "多任務規劃與工具選型 (Plan)",
+          "content": "規劃 1 步驟執行鏈 (llm_first)：query_flight_route_by_number"
+        },
+        {
+          "type": "tool_call",
+          "tool": "query_flight_route_by_number",
+          "title": "調用 query_flight_route_by_number",
+          "content": "query_flight_route_by_number(flight_number='BR3')",
+          "args": {
+            "flight_number": "BR3"
+          }
+        },
+        {
+          "type": "observation",
+          "title": "工具執行觀察",
+          "content": "成功查詢到航班航線：BR3 (KIAD -> RCTP，機型: B789)",
+          "result": {
+            "status": "SUCCESS",
+            "flight_number": "BR3",
+            "dep": "KIAD",
+            "arr": "RCTP",
+            "aircraft": "B789",
+            "flight_time": "15h 0m",
+            "route": {
+              "flight_number": "BR3",
+              "dep": "KIAD",
+              "arr": "RCTP",
+              "aircraft": "B789",
+              "flight_time": "15h 0m",
+              "is_cargo": false,
+              "route_type": "passenger",
+              "is_multi_leg": false,
+              "source": "local_database"
+            },
+            "summary": "🛫 **長榮航網航班查詢 (Flight Route Info · BR3)**\n\n• **執飛航班**：`BR3`\n• **航線起訖**：**KIAD (華盛頓杜勒斯國際機場) 🛫 ➔ RCTP (台北桃園國際機場) 🛬**\n• **指派機型**：`B789`\n• **表定飛行時間**：`15h 0m`\n• **航線性質**：`定期客運航班 (Passenger)` ｜ `點對點直飛 (Non-Stop)`\n\n👉 **機長快速簽派**：若您欲執飛此航班，請直接對我說「**幫我簽派 BR3**」，我將立即為您建立放行單並生成 SimBrief 計畫！",
+            "summary_text": "🛫 **長榮航網航班查詢 (Flight Route Info · BR3)**\n\n• **執飛航班**：`BR3`\n• **航線起訖**：**KIAD (華盛頓杜勒斯國際機場) 🛫 ➔ RCTP (台北桃園國際機場) 🛬**\n• **指派機型**：`B789`\n• **表定飛行時間**：`15h 0m`\n• **航線性質**：`定期客運航班 (Passenger)` ｜ `點對點直飛 (Non-Stop)`\n\n👉 **機長快速簽派**：若您欲執飛此航班，請直接對我說「**幫我簽派 BR3**」，我將立即為您建立放行單並生成 SimBrief 計畫！"
+          }
+        }
+      ]
+    },
+    {
+      "probe": "paraphrased_unseen",
+      "prompt": "今晚打算從松山晃去高雄，該看哪班、那邊風會不會吹歪？",
+      "metrics": {
+        "mode": "enhanced_per",
+        "provider": "ollama",
+        "model": "llama3:latest",
+        "routing_mode": "llm_first",
+        "planning_mode": "llm_first",
+        "plan_steps": 2,
+        "tool_calls": 2,
+        "llm_calls": 1,
+        "prompt_tokens": 1342,
+        "completion_tokens": 84,
+        "llm_latency_ms": 3322.01,
+        "json_parse_ok": true,
+        "used_fallback": false,
+        "llm_proposed_tools": [
+          "query_flight_route_by_number",
+          "fetch_aviation_weather"
+        ],
+        "guardrail_events": [],
+        "reflection_retries": 0,
+        "elapsed_ms": 3422.4231999978656
+      },
+      "tools_called": [
+        "query_flight_route_by_number",
+        "fetch_aviation_weather"
+      ],
+      "response_preview": "報告機長，已完成您的複合任務規劃與多工具查核結果如下：\n\n\n### 1. 查詢航班目的地\n❌ **查無航班資訊**：在長榮航網資料庫中未找到航班 ``。\n\n💡 **建議操作**：\n• 請確認航班編號是否正確（例如 `BR3`、`BR184`、`BR12`、`BR315`）。\n• 或直接提供起飛與目的地機場代碼（例如 `RCTP -> RJAA`），我將為您檢索可執飛班次！\n\n### 2. 查詢高雄機場天氣\n**RCKH（跑道 _AUTO_）即時氣象簡報**：\n• **METAR 原始電報**：`RCKH 210800Z 34008KT 9999 SCT025 28/22 Q1012 NOSIG`\n• **風向與風速**：340° / 8 節\n• **跑道 _AUTO_ 側風分量**：2.7 節（左側風）\n• **跑道逆風/順風分量**：7.5 節（逆風）\n• **適航安全評估**：風向 340 度，_AUTO_ 跑道側風分量約 2.7 節（來自左側），逆風分量約 7.5 節。 側風在安全操作包絡線 (30 kts) 內，適航。",
+      "trace": [
+        {
+          "type": "thought",
+          "title": "多任務規劃與工具選型 (Plan)",
+          "content": "規劃 2 步驟執行鏈 (llm_first)：query_flight_route_by_number ➡️ fetch_aviation_weather"
+        },
+        {
+          "type": "tool_call",
+          "tool": "query_flight_route_by_number",
+          "title": "調用 query_flight_route_by_number",
+          "content": "query_flight_route_by_number(flight_number='')",
+          "args": {
+            "flight_number": ""
+          }
+        },
+        {
+          "type": "observation",
+          "title": "工具執行觀察",
+          "content": "⚠️ 航網中查無  航線資料",
+          "result": {
+            "status": "NOT_FOUND",
+            "flight_number": "",
+            "route": null,
+            "summary": "❌ **查無航班資訊**：在長榮航網資料庫中未找到航班 ``。\n\n💡 **建議操作**：\n• 請確認航班編號是否正確（例如 `BR3`、`BR184`、`BR12`、`BR315`）。\n• 或直接提供起飛與目的地機場代碼（例如 `RCTP -> RJAA`），我將為您檢索可執飛班次！",
+            "summary_text": "❌ **查無航班資訊**：在長榮航網資料庫中未找到航班 ``。\n\n💡 **建議操作**：\n• 請確認航班編號是否正確（例如 `BR3`、`BR184`、`BR12`、`BR315`）。\n• 或直接提供起飛與目的地機場代碼（例如 `RCTP -> RJAA`），我將為您檢索可執飛班次！"
+          }
+        },
+        {
+          "type": "tool_call",
+          "tool": "fetch_aviation_weather",
+          "title": "調用 fetch_aviation_weather",
+          "content": "fetch_aviation_weather(icao='RCKH', runway='_AUTO_')",
+          "args": {
+            "icao": "RCKH",
+            "runway": "_AUTO_"
+          }
+        },
+        {
+          "type": "observation",
+          "title": "工具執行觀察",
+          "content": "RCKH 即時氣象取得成功：風向 340° / 8 節，跑道 _AUTO_ 側風分量 2.7 節",
+          "result": {
+            "icao": "RCKH",
+            "runway": "_AUTO_",
+            "raw_metar": "RCKH 210800Z 34008KT 9999 SCT025 28/22 Q1012 NOSIG",
+            "wind_dir": 340,
+            "wind_speed_kts": 8,
+            "gust_kts": null,
+            "crosswind_kts": 2.7,
+            "crosswind_dir": "左",
+            "headwind_kts": 7.5,
+            "headwind_label": "逆風",
+            "is_safe": true,
+            "flight_category": "VFR",
+            "risk_notes": "風向 340 度，_AUTO_ 跑道側風分量約 2.7 節（來自左側），逆風分量約 7.5 節。 側風在安全操作包絡線 (30 kts) 內，適航。",
+            "risk_assessment": "風向 340 度，_AUTO_ 跑道側風分量約 2.7 節（來自左側），逆風分量約 7.5 節。 側風在安全操作包絡線 (30 kts) 內，適航。"
+          }
+        }
+      ]
+    }
+  ]
+}

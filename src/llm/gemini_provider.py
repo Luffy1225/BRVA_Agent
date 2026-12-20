@@ -1,5 +1,6 @@
 import logging
-from typing import List, Dict, Optional
+import time
+from typing import List, Dict, Optional, Any
 from src.llm.base import BaseLLMProvider, LLMResponse
 
 logger = logging.getLogger(__name__)
@@ -87,47 +88,110 @@ class GeminiProvider(BaseLLMProvider):
                 return False, f"模型不存在或無法存取 ({self.model_name})"
             return False, f"連線失敗 ({err_msg[:60]})"
 
-    def generate(self, prompt: str, system_prompt: Optional[str] = None) -> LLMResponse:
+    @staticmethod
+    def _extract_usage(resp: Any) -> tuple[Optional[int], Optional[int]]:
+        meta = getattr(resp, "usage_metadata", None)
+        if not meta:
+            return None, None
+        p_tok = getattr(meta, "prompt_token_count", None)
+        c_tok = getattr(meta, "candidates_token_count", None)
+        return (
+            int(p_tok) if isinstance(p_tok, (int, float)) else None,
+            int(c_tok) if isinstance(c_tok, (int, float)) else None,
+        )
+
+    def generate(
+        self,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        json_mode: bool = False,
+        temperature: Optional[float] = None,
+    ) -> LLMResponse:
         if not self.is_available():
             return LLMResponse(
                 content="⚠️ Gemini API Key 未設定或無效。",
                 model=self.model_name,
-                provider=self.provider_name
+                provider=self.provider_name,
+                error="GEMINI_API_KEY missing or invalid",
             )
 
         full_prompt = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
+        t0 = time.perf_counter()
 
         try:
             if self._client:
-                resp = self._client.models.generate_content(
-                    model=self.model_name,
-                    contents=full_prompt
-                )
+                cfg = None
+                if json_mode or temperature is not None:
+                    try:
+                        from google.genai import types
+                        cfg_kwargs: Dict[str, Any] = {}
+                        if json_mode:
+                            cfg_kwargs["response_mime_type"] = "application/json"
+                        if temperature is not None:
+                            cfg_kwargs["temperature"] = float(temperature)
+                        cfg = types.GenerateContentConfig(**cfg_kwargs)
+                    except Exception:
+                        cfg = None
+                if cfg is not None:
+                    resp = self._client.models.generate_content(
+                        model=self.model_name,
+                        contents=full_prompt,
+                        config=cfg,
+                    )
+                else:
+                    resp = self._client.models.generate_content(
+                        model=self.model_name,
+                        contents=full_prompt,
+                    )
+                wall_ms = (time.perf_counter() - t0) * 1000.0
+                p_tok, c_tok = self._extract_usage(resp)
                 return LLMResponse(
-                    content=resp.text.strip(),
+                    content=(resp.text or "").strip(),
                     model=self.model_name,
                     provider=self.provider_name,
-                    raw_response=resp
+                    raw_response=resp,
+                    prompt_tokens=p_tok,
+                    completion_tokens=c_tok,
+                    latency_ms=round(wall_ms, 2),
                 )
             elif self._legacy_model:
-                resp = self._legacy_model.generate_content(full_prompt)
+                gen_cfg = {}
+                if json_mode:
+                    gen_cfg["response_mime_type"] = "application/json"
+                if temperature is not None:
+                    gen_cfg["temperature"] = float(temperature)
+                resp = self._legacy_model.generate_content(full_prompt, generation_config=gen_cfg or None)
+                wall_ms = (time.perf_counter() - t0) * 1000.0
+                p_tok, c_tok = self._extract_usage(resp)
                 return LLMResponse(
-                    content=resp.text.strip(),
+                    content=(resp.text or "").strip(),
                     model=self.model_name,
                     provider=self.provider_name,
-                    raw_response=resp
+                    raw_response=resp,
+                    prompt_tokens=p_tok,
+                    completion_tokens=c_tok,
+                    latency_ms=round(wall_ms, 2),
                 )
         except Exception as e:
+            wall_ms = (time.perf_counter() - t0) * 1000.0
             logger.error(f"[GeminiProvider] Call failed: {e}")
             return LLMResponse(
                 content=f"⚠️ Gemini 呼叫異常: {e}",
                 model=self.model_name,
-                provider=self.provider_name
+                provider=self.provider_name,
+                latency_ms=round(wall_ms, 2),
+                error=str(e),
             )
 
         return LLMResponse(content="", model=self.model_name, provider=self.provider_name)
 
-    def chat(self, messages: List[Dict[str, str]], system_prompt: Optional[str] = None) -> LLMResponse:
+    def chat(
+        self,
+        messages: List[Dict[str, str]],
+        system_prompt: Optional[str] = None,
+        json_mode: bool = False,
+        temperature: Optional[float] = None,
+    ) -> LLMResponse:
         # Construct linear conversation prompt
         lines = []
         if system_prompt:
@@ -137,4 +201,4 @@ class GeminiProvider(BaseLLMProvider):
             lines.append(f"{role}: {m['content']}")
 
         prompt = "\n\n".join(lines)
-        return self.generate(prompt)
+        return self.generate(prompt, json_mode=json_mode, temperature=temperature)

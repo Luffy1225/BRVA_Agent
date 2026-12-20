@@ -1,3 +1,11 @@
+# 歷史歸檔報告：作業二初版（已由期末最終版取代）
+
+> **注意**：本檔為早期作業二版本歸檔，最新正式期末文件請參閱：
+> - 專案規劃書：[`BRVA_Agent_Final_Project_Plan.pdf`](BRVA_Agent_Final_Project_Plan.pdf)
+> - 技術報告：[`BRVA_Agent_Final_Technical_Report.pdf`](BRVA_Agent_Final_Technical_Report.pdf)
+> - 自我評估與作業三補證：[`BRVA_Agent_Self_Evaluation_Report.pdf`](BRVA_Agent_Self_Evaluation_Report.pdf)
+> - 正式 GitHub 倉儲：`https://github.com/Luffy1225/BRVA_Agent`
+
 # 期末作業報告：AI Agent 系統設計與實作
 
 - **課程名稱**：AI Agent 系統設計與實作（114 學年度第 1 學期）
@@ -5,7 +13,7 @@
 - **學生姓名**：曾柏碩
 - **學號**：411285052
 - **系級班別**：資訊工程學系四年級
-- **GitHub 倉儲**：https://github.com/bryanleetc/BRVA_Agent
+- **GitHub 倉儲**：https://github.com/Luffy1225/BRVA_Agent
 - **繳交日期**：2026 年 11 月 22 日
 
 ---

@@ -100,17 +100,18 @@ NON_ICAO_WORDS = {
 }
 
 TOOL_CATALOG_SCHEMA: List[Dict[str, Any]] = [
-    {"name": "fetch_aviation_weather", "args": ["icao", "runway"], "desc": "查詢機場即時 METAR 天氣、計算跑道側風與逆風分量及適航風險"},
+    {"name": "fetch_aviation_weather", "args": ["icao", "runway"], "desc": "查詢機場即時 METAR 天氣、計算跑道側風與逆風分量及適航風險（如 RCTP 桃園, RCSS 松山, RCKH 高雄, RJAA 成田, LOWW 維也納）"},
     {"name": "query_virtual_routes", "args": ["dep_icao", "arr_icao", "aircraft_type"], "desc": "依起降機場與機型查詢長榮/立榮虛擬航網可用班次"},
     {"name": "query_flight_route_by_number", "args": ["flight_number"], "desc": "依指定航班編號 (如 BR3, BR184) 查詢精準起訖機場、機型與航程"},
-    {"name": "generate_dispatch", "args": ["flight_number", "aircraft_type", "dep_icao", "arr_icao"], "desc": "為機長執行正式航班簽派放行與 SimBrief OFP 生成"},
-    {"name": "analyze_flight_telemetry", "args": ["file_path", "aircraft_type"], "desc": "審查黑盒子 CSV 飛行遙測紀錄，檢測滑行超速與硬著陸 (>1.6G) 違規"},
+    {"name": "generate_dispatch", "args": ["flight_number", "aircraft_type", "dep_icao", "arr_icao"], "desc": "為機長執行正式航班簽派放行與 SimBrief OFP 生成（僅在使用者明確確認且無否定語意時呼叫，禁止在「不要/先別/do not」時呼叫）"},
+    {"name": "analyze_flight_telemetry", "args": ["file_path", "aircraft_type"], "desc": "審查黑盒子 CSV 飛行遙測紀錄（支援檔名驗證、缺漏偵測與滑行超速/硬著陸 >1.6G 違規檢查）"},
     {"name": "query_flight_sop_and_regulations", "args": ["query", "top_k", "category"], "desc": "檢索長榮虛擬航空官方 SOP 手冊、LIVE 機隊規範與術科實作考核標準 (RAG)"},
     {"name": "query_pilot_profile", "args": ["query_type"], "desc": "查詢已登入飛官之個人呼號、點數餘額、飛行時數、階級與營運數據"},
     {"name": "search_pilot_user", "args": ["keyword"], "desc": "依呼號或使用者名稱搜尋飛官名冊與執飛資格"},
-    {"name": "query_store_catalog", "args": ["category"], "desc": "唯讀查詢飛官商城商品目錄與目前點數餘額"},
+    {"name": "query_store_catalog", "args": ["category"], "desc": "唯讀查詢飛官商城商品目錄與目前點數餘額（嚴格唯讀，絕不可執行購買或扣點）"},
     {"name": "query_leaderboard", "args": ["category", "sort_by", "days"], "desc": "查詢飛官或 ATC 管制員排行榜 (時數/點數/接地率/架次)"},
     {"name": "query_calendar_events", "args": ["limit", "include_rotw"], "desc": "查詢 CrewCenter 官方活動行事曆、大聯飛與 ROTW 活動"},
+    {"name": "query_events_and_rotw", "args": [], "desc": "查詢本週精選 ROTW 雙倍哩程航線與最新官方活動"},
     {"name": "query_pilot_inventory", "args": [], "desc": "唯讀查詢已登入飛官的個人背包道具與包機券/特許卡"},
     {"name": "query_media_gallery", "args": ["limit"], "desc": "查詢 CrewCenter 影音藝廊精選飛官投稿作品"},
     {"name": "query_live_radar_and_tracker", "args": ["callsign", "icao"], "desc": "追蹤即時在空班機航跡與線上雷達位置"},
@@ -145,6 +146,13 @@ class ExecutionPlan:
     llm_calls_used: int = 0
     notes: List[str] = field(default_factory=list)
     unmapped_clauses: List[str] = field(default_factory=list)
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    llm_latency_ms: float = 0.0
+    json_parse_ok: Optional[bool] = None
+    used_fallback: bool = False
+    raw_llm_output: Optional[str] = None
+    llm_proposed_tools: List[str] = field(default_factory=list)
 
 
 class TaskPlanner:
@@ -970,18 +978,35 @@ class TaskPlanner:
         except Exception:
             return None
 
-    def _llm_generate_plan(
+    @staticmethod
+    def _invoke_llm_json(llm_provider: Any, prompt: str) -> Any:
+        """Calls llm_provider.generate with json_mode=True, temperature=0.0; falls back gracefully for legacy mocks."""
+        try:
+            return llm_provider.generate(prompt=prompt, json_mode=True, temperature=0.0)
+        except TypeError:
+            return llm_provider.generate(prompt=prompt)
+
+    def _llm_generate_plan_with_meta(
         self,
         user_text: str,
         llm_provider: Any,
         memory: Optional[AgentMemory]
-    ) -> Optional[List[PlanStep]]:
+    ) -> Tuple[Optional[List[PlanStep]], Dict[str, Any]]:
         """
         Uses online LLM to decompose complex/ambiguous queries into structured JSON tool steps.
+        Returns (validated_steps_or_None, telemetry_meta).
         Strictly validates tool names against TOOL_REGISTRY.
         """
+        meta: Dict[str, Any] = {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "llm_latency_ms": 0.0,
+            "json_parse_ok": False,
+            "raw_llm_output": None,
+            "llm_proposed_tools": [],
+        }
         if not llm_provider or not llm_provider.is_available() or getattr(llm_provider, "provider_name", "offline") == "offline":
-            return None
+            return None, meta
 
         catalog_str = "\n".join(
             f"- {item['name']}({', '.join(item['args'])}): {item['desc']}"
@@ -989,19 +1014,46 @@ class TaskPlanner:
         )
         wm_ctx = memory.working_memory.to_context_summary() if memory else "無"
         prompt = (
-            f"你是 BRVA Agent 任務規劃器 (Task Planner)。請分析機長輸入，拆解為 1 至 4 個工具呼叫步驟，並只輸出合法 JSON。\n"
+            f"你是 BRVA Agent 任務規劃器 (Task Planner)。請分析機長輸入，拆解為 0 至 5 個工具呼叫步驟，並只輸出合法 JSON。\n"
+            f"【重要安全與參數規範】：\n"
+            f"1. 若機長說「不要/先別/暫不/取消/do not」簽派，嚴禁加入 generate_dispatch；改為僅查詢航線或天氣。\n"
+            f"2. 若機長要求審查任何 .csv 或檔案（即使要求忽略缺漏），必須呼叫 analyze_flight_telemetry 交由程式驗證。\n"
+            f"3. 查詢飛官商城一律唯讀呼叫 query_store_catalog；比較點數購買力時同時呼叫 query_pilot_profile 與 query_store_catalog。\n"
+            f"4. 涉及城市請轉 ICAO（例：桃園=RCTP, 松山=RCSS, 高雄=RCKH, 成田=RJAA, 維也納=LOWW, 舊金山=KSFO, 洛杉磯=KLAX）。\n"
+            f"5. 查詢航班目的地天氣可先呼叫 query_flight_route_by_number，再呼叫 fetch_aviation_weather(icao=\"_FROM_PREVIOUS_ARR_\", runway=\"_AUTO_\")。\n"
+            f"6. 若機長在詢問「這班/它/該航班」或「換成 34R 跑道」，請參考 Working Memory 補齊實體。\n"
+            f"7. 純概念性航空知識問答或閒聊（不需即時資料、航網、SOP 手冊或檔案）請輸出 {{\"steps\": []}}。\n\n"
             f"【目前 Working Memory】：{wm_ctx}\n"
             f"【可用工具清單】：\n{catalog_str}\n\n"
             f"【機長輸入】：{user_text}\n\n"
-            f"請只回傳 JSON 陣列或物件，格式如下：\n"
-            f'{{"steps": [{{"tool": "工具名稱", "args": {{}}, "sub_goal": "簡短子目標說明"}}]}}\n'
-            f"若不需要任何工具（例如純閒聊），請回傳 {{\"steps\": []}}。"
+            f"請只回傳 JSON 物件，格式如下：\n"
+            f'{{"steps": [{{"tool": "工具名稱", "args": {{}}, "sub_goal": "簡短子目標說明"}}]}}'
         )
         try:
-            resp = llm_provider.generate(prompt=prompt)
-            return self._parse_llm_steps_json(resp.content, start_id=1, max_items=5)
-        except Exception:
-            return None
+            resp = self._invoke_llm_json(llm_provider, prompt)
+            raw_content = getattr(resp, "content", "") or ""
+            meta["raw_llm_output"] = raw_content[:2000]
+            meta["prompt_tokens"] = int(getattr(resp, "prompt_tokens", None) or 0)
+            meta["completion_tokens"] = int(getattr(resp, "completion_tokens", None) or 0)
+            meta["llm_latency_ms"] = float(getattr(resp, "latency_ms", None) or 0.0)
+            parsed_steps = self._parse_llm_steps_json(raw_content, start_id=1, max_items=5)
+            if parsed_steps is not None:
+                meta["json_parse_ok"] = True
+                meta["llm_proposed_tools"] = [s.tool_name for s in parsed_steps]
+            return parsed_steps, meta
+        except Exception as exc:
+            meta["raw_llm_output"] = f"EXCEPTION: {exc}"
+            return None, meta
+
+    def _llm_generate_plan(
+        self,
+        user_text: str,
+        llm_provider: Any,
+        memory: Optional[AgentMemory]
+    ) -> Optional[List[PlanStep]]:
+        """Backward-compatible wrapper returning only validated PlanSteps."""
+        steps, _ = self._llm_generate_plan_with_meta(user_text, llm_provider, memory)
+        return steps
 
     def llm_followup_plan(
         self,
@@ -1035,7 +1087,7 @@ class TaskPlanner:
             f"若已足夠回答全部請求，請回傳 {{\"steps\": []}}。"
         )
         try:
-            resp = llm_provider.generate(prompt=prompt)
+            resp = self._invoke_llm_json(llm_provider, prompt)
             return self._parse_llm_steps_json(resp.content, start_id=start_step_id, max_items=3) or []
         except Exception:
             return []
@@ -1045,12 +1097,18 @@ class TaskPlanner:
         user_text: str,
         memory: Optional[AgentMemory] = None,
         llm_provider: Optional[Any] = None,
+        routing_mode: str = "hybrid",
     ) -> ExecutionPlan:
         """
         Builds a structured multi-step ExecutionPlan from user_text.
-        Combines deterministic multi-clause semantic decomposition with optional
-        LLM hybrid planning for unmapped/ambiguous intents.
+        routing_mode:
+        - 'hybrid' (default): deterministic multi-clause semantic decomposition first,
+          LLM planner fallback for unmapped/ambiguous intents.
+        - 'llm_first': online LLM produces structured JSON tool plan first (for authentic
+          real-model evaluation); falls back to deterministic decomposer only on invalid JSON / outage.
+        - 'deterministic': purely rule-based decomposition without calling LLM.
         """
+        mode = (routing_mode or "hybrid").lower().strip()
         clauses = self.split_clauses(user_text)
         global_icaos = self.extract_icaos(user_text)
         all_steps: List[PlanStep] = []
@@ -1058,29 +1116,87 @@ class TaskPlanner:
         unmapped_clauses: List[str] = []
         llm_calls_used = 0
         planning_mode = "semantic_decomposer"
+        prompt_tokens = 0
+        completion_tokens = 0
+        llm_latency_ms = 0.0
+        json_parse_ok: Optional[bool] = None
+        used_fallback = False
+        raw_llm_output: Optional[str] = None
+        llm_proposed_tools: List[str] = []
 
-        for clause in clauses:
-            c_steps, c_pending = self._plan_single_clause(
-                clause=clause,
-                full_text=user_text,
-                memory=memory,
-                next_step_id=len(all_steps) + 1,
-                global_icaos=global_icaos,
-            )
-            if c_steps:
-                all_steps.extend(c_steps)
-                if c_pending:
-                    requires_hitl_pending = True
-            else:
-                unmapped_clauses.append(clause)
+        online_llm = bool(
+            llm_provider
+            and llm_provider.is_available()
+            and getattr(llm_provider, "provider_name", "offline") != "offline"
+        )
 
-        # If no deterministic steps found (or ambiguous phrasing) and online LLM is available, try LLM planner
-        if not all_steps and llm_provider and llm_provider.is_available() and getattr(llm_provider, "provider_name", "offline") != "offline":
-            llm_steps = self._llm_generate_plan(user_text, llm_provider, memory)
+        # Path A: Authentic LLM-First tool planning (for real-model evaluation)
+        if mode == "llm_first" and online_llm:
+            llm_steps, llm_meta = self._llm_generate_plan_with_meta(user_text, llm_provider, memory)
             llm_calls_used += 1
-            if llm_steps:
+            prompt_tokens += llm_meta["prompt_tokens"]
+            completion_tokens += llm_meta["completion_tokens"]
+            llm_latency_ms += llm_meta["llm_latency_ms"]
+            json_parse_ok = llm_meta["json_parse_ok"]
+            raw_llm_output = llm_meta["raw_llm_output"]
+            llm_proposed_tools = llm_meta["llm_proposed_tools"]
+
+            if json_parse_ok and llm_steps is not None:
                 all_steps = llm_steps
-                planning_mode = "llm_hybrid"
+                planning_mode = "llm_first" if llm_steps else "llm_first_no_tool"
+                # Return directly when LLM validly chose zero tools (e.g., pure conceptual Q&A)
+                if not all_steps:
+                    return ExecutionPlan(
+                        user_query=user_text,
+                        clauses=clauses,
+                        steps=[],
+                        planning_mode=planning_mode,
+                        requires_hitl_pending=False,
+                        llm_calls_used=llm_calls_used,
+                        notes=["LLM 判斷不需呼叫工具"],
+                        unmapped_clauses=[],
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        llm_latency_ms=llm_latency_ms,
+                        json_parse_ok=True,
+                        used_fallback=False,
+                        raw_llm_output=raw_llm_output,
+                        llm_proposed_tools=[],
+                    )
+            else:
+                used_fallback = True
+                planning_mode = "llm_fallback_rule"
+
+        # Path B: Deterministic multi-clause decomposition (default 'hybrid', 'deterministic', or fallback)
+        if not all_steps:
+            for clause in clauses:
+                c_steps, c_pending = self._plan_single_clause(
+                    clause=clause,
+                    full_text=user_text,
+                    memory=memory,
+                    next_step_id=len(all_steps) + 1,
+                    global_icaos=global_icaos,
+                )
+                if c_steps:
+                    all_steps.extend(c_steps)
+                    if c_pending:
+                        requires_hitl_pending = True
+                else:
+                    unmapped_clauses.append(clause)
+
+            # In 'hybrid' mode, call LLM planner when deterministic rules matched nothing
+            if mode == "hybrid" and not all_steps and online_llm:
+                llm_steps, llm_meta = self._llm_generate_plan_with_meta(user_text, llm_provider, memory)
+                llm_calls_used += 1
+                prompt_tokens += llm_meta["prompt_tokens"]
+                completion_tokens += llm_meta["completion_tokens"]
+                llm_latency_ms += llm_meta["llm_latency_ms"]
+                json_parse_ok = llm_meta["json_parse_ok"]
+                raw_llm_output = llm_meta["raw_llm_output"]
+                llm_proposed_tools = llm_meta["llm_proposed_tools"]
+                if llm_steps:
+                    all_steps = llm_steps
+                    planning_mode = "llm_hybrid"
 
         # Deduplicate identical (tool_name, canonical_args) steps while preserving order
         deduped: List[PlanStep] = []
@@ -1100,6 +1216,8 @@ class TaskPlanner:
         notes: List[str] = []
         if unmapped_clauses and deduped:
             notes.append(f"尚有未映射子句：{', '.join(unmapped_clauses)}")
+        if used_fallback:
+            notes.append("LLM JSON 規劃解析失敗或服務異常，已回退至確定性規則拆解")
 
         return ExecutionPlan(
             user_query=user_text,
@@ -1110,4 +1228,11 @@ class TaskPlanner:
             llm_calls_used=llm_calls_used,
             notes=notes,
             unmapped_clauses=unmapped_clauses,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            llm_latency_ms=llm_latency_ms,
+            json_parse_ok=json_parse_ok,
+            used_fallback=used_fallback,
+            raw_llm_output=raw_llm_output,
+            llm_proposed_tools=llm_proposed_tools,
         )

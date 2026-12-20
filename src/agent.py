@@ -66,6 +66,7 @@ class BRVAAgent:
         memory: Optional[AgentMemory] = None,
         llm_provider: Optional[Union[BaseLLMProvider, str]] = None,
         enable_enhancements: bool = True,
+        routing_mode: Optional[str] = None,
     ):
         self.memory = memory or AgentMemory()
         if isinstance(llm_provider, str):
@@ -73,6 +74,7 @@ class BRVAAgent:
         else:
             self.llm = llm_provider or get_llm_provider()
         self.enable_enhancements = enable_enhancements
+        self.routing_mode = (routing_mode or getattr(config, "ROUTING_MODE", "hybrid") or "hybrid").lower().strip()
         self.planner = TaskPlanner()
         self.reflector = SelfReflector()
         self.last_trace: List[Dict[str, Any]] = []
@@ -81,6 +83,8 @@ class BRVAAgent:
         self._verbose: bool = True
         self._on_step: Optional[Callable[[Dict[str, Any], List[Dict[str, Any]]], None]] = None
         self.last_metrics: Dict[str, Any] = {}
+        self._current_user_text: str = ""
+        self._guardrail_events: List[str] = []
 
     def _reset_trace(self, verbose: bool = True, on_step: Optional[Callable[[Dict[str, Any], List[Dict[str, Any]]], None]] = None):
         self._verbose = verbose
@@ -230,8 +234,15 @@ class BRVAAgent:
     ) -> Optional[Union[str, tuple[str, List[Dict[str, Any]]]]]:
         """Handles in-chat pilot token linking and HITL pending dispatch confirmation."""
         if any(w in user_text for w in ["切換測試飛官", "體驗飛官", "一鍵登入", "登入測試飛官", "載入測試飛官", "demo pilot"]):
-            official_demo_token = "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VySWQiOiI4ODg4MTc5NTM2MDg2ODc2NDEwIiwidHlwZSI6ImRlbGVnYXRpb24iLCJzY29wZXMiOlsiZGlzcGF0Y2giLCJwcm9maWxlOnJlYWQiLCJzdG9yZTpyZWFkIiwicm91dGVzIl0sInRva2VuVmVyc2lvbiI6MSwiaWF0IjoxNzk1MzY5NTMxfQ.7pB5-bHLE2WmNElbwvGIczOJs6LenQTBvL2Rpbu3Kwk"
-            self._add_trace_thought("測試飛官一鍵切換", "偵測到測試飛官切換請求，向後端授權 API 驗證官方示範 Token...")
+            official_demo_token = (config.OFFICIAL_TEST_TOKEN or os.getenv("OFFICIAL_TEST_TOKEN") or "").strip()
+            if not official_demo_token:
+                self._add_trace_observation("⚠️ 未設定 OFFICIAL_TEST_TOKEN 環境變數", result={"error": "missing OFFICIAL_TEST_TOKEN"})
+                resp = (
+                    "⚠️ **尚未設定測試飛官授權碼 (`OFFICIAL_TEST_TOKEN`)**\n\n"
+                    "為避免在公開程式碼中硬編碼憑證，請先於 `.env` 檔案或左側側邊欄填入 `OFFICIAL_TEST_TOKEN`，再執行一鍵切換測試飛官。"
+                )
+                return self._finish_run(resp, return_trace, {"mode": "auth_demo", "tool_calls": 0, "llm_calls": 0, "reflection_retries": 0, "elapsed_ms": (time.perf_counter() - start_time) * 1000})
+            self._add_trace_thought("測試飛官一鍵切換", "偵測到測試飛官切換請求，向後端授權 API 驗證環境設定之示範 Token...")
             self._add_trace_tool_call("backend_client.verify_token", f"backend_client.verify_token(token='{official_demo_token[:18]}...')")
             from src.client import backend_client
             val_res = backend_client.verify_token(official_demo_token)
@@ -402,6 +413,58 @@ class BRVAAgent:
         tool_name = step.tool_name
         args = dict(step.args or {})
         prev_dep_step = args.pop("_from_step", None)
+
+        # Deterministic Safety Guardrail: NEVER allow dispatch under negated intent (even if LLM proposed it!)
+        if tool_name in ("generate_dispatch", "generate_simbrief_dispatch"):
+            if is_negated_intent(self._current_user_text, ["簽派", "派飛", "dispatch", "放行", "開單"]):
+                self._guardrail_events.append("blocked_negated_dispatch")
+                self.memory.clear_pending()
+                self._add_trace_thought(
+                    "安全護欄攔截 (Guardrail)",
+                    f"偵測到否定/暫緩簽派語意，強制阻斷 `{tool_name}` 執行！"
+                )
+                return ExecutionRecord(
+                    step_id=step.step_id,
+                    sub_goal="安全護欄：阻斷否定指令簽派",
+                    tool_name=tool_name,
+                    args=args,
+                    status="GUARDRAIL_BLOCKED",
+                    result={
+                        "success": False,
+                        "status": "GUARDRAIL_BLOCKED",
+                        "summary": "🛡️ **安全護欄已攔截簽派動作**：偵測到您表達否定、取消或尚未決定（例如「不要／先別／do not」），已強制阻斷放行單建立，不會寫入 CrewCenter。",
+                    },
+                ), None
+
+            # Validate direct LLM-proposed flight_number before dispatching in llm_first mode
+            if self.routing_mode == "llm_first" and prev_dep_step is None and args.get("flight_number"):
+                cand_flt = str(args.get("flight_number")).strip().upper()
+                if not args.get("dep_icao") or not args.get("arr_icao") or len(re.sub(r"\D", "", cand_flt)) >= 5:
+                    route_check = find_route_by_flight_number(cand_flt)
+                    if not route_check or route_check.get("status") != "SUCCESS":
+                        self._guardrail_events.append("blocked_unknown_flight_dispatch")
+                        self._add_trace_thought(
+                            "安全護欄攔截 (Guardrail)",
+                            f"航網查無 LLM 提案之航班編號 {cand_flt}，已阻斷簽派放行。"
+                        )
+                        return ExecutionRecord(
+                            step_id=step.step_id,
+                            sub_goal="安全護欄：阻斷查無航班簽派",
+                            tool_name=tool_name,
+                            args=args,
+                            status="ROUTE_NOT_FOUND",
+                            result={
+                                "success": False,
+                                "status": "ROUTE_NOT_FOUND",
+                                "summary": f"🛡️ **安全護欄已攔截**：長榮航網資料庫中查無航班編號 **{cand_flt}**，已阻斷簽派放行。",
+                            },
+                        ), None
+                    r_info = route_check.get("route") or {}
+                    args["dep_icao"] = r_info.get("dep") or route_check.get("dep")
+                    args["arr_icao"] = r_info.get("arr") or route_check.get("arr")
+                    raw_ac = str(r_info.get("aircraft") or route_check.get("aircraft") or args.get("aircraft_type") or "B789")
+                    args["aircraft_type"] = re.split(r"[,/|]+", raw_ac)[0].strip() or "B789"
+                    args["flight_number"] = route_check.get("flight_number") or cand_flt
 
         # Dependency resolution for generate_dispatch chained after query_flight_route_by_number
         if tool_name == "generate_dispatch" and prev_dep_step is not None:
@@ -616,6 +679,8 @@ class BRVAAgent:
         self._reset_trace(verbose=verbose, on_step=on_step)
         self._last_ofp_info = None
         user_text = user_input.strip()
+        self._current_user_text = user_text
+        self._guardrail_events = []
         self.memory.add_message("user", user_text)
 
         if not self.enable_enhancements:
@@ -642,8 +707,18 @@ class BRVAAgent:
             return self._finish_run(greeting_resp, return_trace, {"mode": "greeting", "tool_calls": 0, "llm_calls": 0, "reflection_retries": 0, "elapsed_ms": (time.perf_counter() - start_time) * 1000})
 
         # 2. Plan Stage: Multi-Task Decomposition & Semantic Tool Selection
-        plan = self.planner.build_plan(user_text, memory=self.memory, llm_provider=self.llm)
+        plan = self.planner.build_plan(
+            user_text,
+            memory=self.memory,
+            llm_provider=self.llm,
+            routing_mode=self.routing_mode,
+        )
         llm_calls = plan.llm_calls_used
+        total_prompt_tokens = plan.prompt_tokens
+        total_completion_tokens = plan.completion_tokens
+        total_llm_latency_ms = plan.llm_latency_ms
+        active_provider = getattr(self.llm, "provider_name", "offline") if self.llm else "offline"
+        active_model = getattr(self.llm, "model_name", "unknown") if self.llm else "unknown"
 
         if plan.steps:
             # Emit exactly ONE planning thought before Step 1 tool_call (preserves thought->tool_call->observation order)
@@ -670,10 +745,20 @@ class BRVAAgent:
                 if abort_msg is not None:
                     return self._finish_run(abort_msg, return_trace, {
                         "mode": "enhanced_per",
+                        "provider": active_provider,
+                        "model": active_model,
+                        "routing_mode": self.routing_mode,
                         "planning_mode": plan.planning_mode,
                         "plan_steps": len(plan.steps),
                         "tool_calls": tool_calls_count,
                         "llm_calls": llm_calls,
+                        "prompt_tokens": total_prompt_tokens,
+                        "completion_tokens": total_completion_tokens,
+                        "llm_latency_ms": round(total_llm_latency_ms, 2),
+                        "json_parse_ok": plan.json_parse_ok,
+                        "used_fallback": plan.used_fallback,
+                        "llm_proposed_tools": list(plan.llm_proposed_tools),
+                        "guardrail_events": list(self._guardrail_events),
                         "reflection_retries": reflection_retries,
                         "elapsed_ms": (time.perf_counter() - start_time) * 1000,
                     })
@@ -793,10 +878,20 @@ class BRVAAgent:
 
             return self._finish_run(final_resp, return_trace, {
                 "mode": "enhanced_per",
+                "provider": active_provider,
+                "model": active_model,
+                "routing_mode": self.routing_mode,
                 "planning_mode": plan.planning_mode,
                 "plan_steps": len(plan.steps),
                 "tool_calls": tool_calls_count,
                 "llm_calls": llm_calls,
+                "prompt_tokens": total_prompt_tokens,
+                "completion_tokens": total_completion_tokens,
+                "llm_latency_ms": round(total_llm_latency_ms, 2),
+                "json_parse_ok": plan.json_parse_ok,
+                "used_fallback": plan.used_fallback,
+                "llm_proposed_tools": list(plan.llm_proposed_tools),
+                "guardrail_events": list(self._guardrail_events),
                 "reflection_retries": reflection_retries,
                 "elapsed_ms": (time.perf_counter() - start_time) * 1000,
             })
@@ -810,6 +905,9 @@ class BRVAAgent:
                 recent_msgs = self.memory.get_recent_messages(limit=6)
                 llm_calls += 1
                 resp = self.llm.chat(messages=recent_msgs, system_prompt=enriched_system) if recent_msgs else self.llm.generate(prompt=user_text, system_prompt=enriched_system)
+                total_prompt_tokens += int(getattr(resp, "prompt_tokens", None) or 0)
+                total_completion_tokens += int(getattr(resp, "completion_tokens", None) or 0)
+                total_llm_latency_ms += float(getattr(resp, "latency_ms", None) or 0.0)
                 if resp and resp.content:
                     if resp.content.startswith("⚠️"):
                         self._add_trace_observation(f"⚠️ LLM 連線異常：{resp.content[:60]}", result={"error": resp.content, "provider": self.llm.provider_name})
@@ -819,12 +917,45 @@ class BRVAAgent:
                             f"{resp.content}\n\n"
                             f"👉 請檢查網路連線或 .env 中的 API KEY 設定。"
                         )
-                        return self._finish_run(final_resp, return_trace, {"mode": "llm_error", "tool_calls": 0, "llm_calls": llm_calls, "reflection_retries": 0, "elapsed_ms": (time.perf_counter() - start_time) * 1000})
-                    self._add_trace_observation(f"成功自 {self.llm.provider_name} ({self.llm.model_name}) 生成回應", result={"content": resp.content, "model": self.llm.model_name, "provider": self.llm.provider_name})
-                    return self._finish_run(resp.content, return_trace, {"mode": "llm_chat", "tool_calls": 0, "llm_calls": llm_calls, "reflection_retries": 0, "elapsed_ms": (time.perf_counter() - start_time) * 1000})
+                        return self._finish_run(final_resp, return_trace, {
+                            "mode": "llm_error",
+                            "provider": active_provider,
+                            "model": active_model,
+                            "routing_mode": self.routing_mode,
+                            "planning_mode": plan.planning_mode,
+                            "tool_calls": 0,
+                            "llm_calls": llm_calls,
+                            "prompt_tokens": total_prompt_tokens,
+                            "completion_tokens": total_completion_tokens,
+                            "llm_latency_ms": round(total_llm_latency_ms, 2),
+                            "json_parse_ok": plan.json_parse_ok,
+                            "used_fallback": plan.used_fallback,
+                            "guardrail_events": list(self._guardrail_events),
+                            "reflection_retries": 0,
+                            "elapsed_ms": (time.perf_counter() - start_time) * 1000,
+                        })
+                    self._add_trace_observation(f"成功自 {self.llm.provider_name} ({self.llm.model_name}) 生成回應", result={"content": resp.content, "model": self.llm.model_name, "provider": self.llm.provider_name, "prompt_tokens": getattr(resp, "prompt_tokens", None), "completion_tokens": getattr(resp, "completion_tokens", None), "latency_ms": getattr(resp, "latency_ms", None)})
+                    return self._finish_run(resp.content, return_trace, {
+                        "mode": "llm_chat",
+                        "provider": active_provider,
+                        "model": active_model,
+                        "routing_mode": self.routing_mode,
+                        "planning_mode": plan.planning_mode,
+                        "tool_calls": 0,
+                        "llm_calls": llm_calls,
+                        "prompt_tokens": total_prompt_tokens,
+                        "completion_tokens": total_completion_tokens,
+                        "llm_latency_ms": round(total_llm_latency_ms, 2),
+                        "json_parse_ok": plan.json_parse_ok,
+                        "used_fallback": plan.used_fallback,
+                        "llm_proposed_tools": list(plan.llm_proposed_tools),
+                        "guardrail_events": list(self._guardrail_events),
+                        "reflection_retries": 0,
+                        "elapsed_ms": (time.perf_counter() - start_time) * 1000,
+                    })
             except Exception as e:
                 self._add_trace_observation(f"⚠️ LLM 執行異常：{e}", result={"error": str(e)})
-                return self._finish_run(f"⚠️ 【LLM 執行異常】: {e}", return_trace, {"mode": "llm_error", "tool_calls": 0, "llm_calls": llm_calls, "reflection_retries": 0, "elapsed_ms": (time.perf_counter() - start_time) * 1000})
+                return self._finish_run(f"⚠️ 【LLM 執行異常】: {e}", return_trace, {"mode": "llm_error", "provider": active_provider, "model": active_model, "routing_mode": self.routing_mode, "tool_calls": 0, "llm_calls": llm_calls, "reflection_retries": 0, "elapsed_ms": (time.perf_counter() - start_time) * 1000})
 
         self._add_trace_thought("離線規則引擎指引", "當前處於離線確定性模式，向機長呈現完整副駕功能提示。")
         final_resp = (

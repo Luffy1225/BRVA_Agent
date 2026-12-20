@@ -1,0 +1,10 @@
+BRVA Agent - Ollama Evidence Diagnostic Report
+Checked At (UTC): 2026-12-20T09:33:22.359824+00:00
+Client OS: Windows-11-10.0.26300-SP0
+Python: 3.13.7
+Target Base URL: http://192.168.0.216:11434
+TCP Probe: {"host": "192.168.0.216", "ip": "192.168.0.216", "port": 11434, "dns_resolved": true, "tcp_open": true, "latency_ms": 29.8, "error": null}
+Ollama Reachable: True
+Ollama Version: 0.17.7
+Installed Models: ['llama3:latest']
+Selected Model: llama3:latest

@@ -9,8 +9,22 @@ services:
     container_name: aeroagent-app
     env_file:
       - .env
+    extra_hosts:
+      - "host.containers.internal:host-gateway"
     ports:
       - "8501:8501"
     stdin_open: true
     tty: true
     command: ["python", "-m", "streamlit", "run", "src/ui/web.py", "--server.port=8501", "--server.address=0.0.0.0"]
+
+# Optional: uncomment below if the grading host has no LAN/host Ollama server.
+# Set OLLAMA_BASE_URL=http://ollama:11434 in .env when enabling this sidecar.
+#  ollama:
+#    image: docker.io/ollama/ollama:latest
+#    container_name: brva-ollama
+#    ports:
+#      - "11434:11434"
+#    volumes:
+#      - ollama_models:/root/.ollama
+#volumes:
+#  ollama_models:

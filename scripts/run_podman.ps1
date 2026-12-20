@@ -1,57 +1,141 @@
 ﻿# ==========================================================
-# BRVA AeroAgent Podman Execution Helper Script (Windows)
-# For Professor / TA Evaluation & Cross-Platform Verification
+# BRVA Agent - Podman-Only One-Click Deployment Helper (Windows)
+# Handles: clean machine check -> Podman VM init/start -> .env init
+#          -> Containerfile build -> run / test / Ollama probe
 # ==========================================================
 
 param (
-    [string]$Mode = "--web"
+    [string]$Mode = "--web",
+    [string]$OllamaUrl = ""
 )
 
+$ErrorActionPreference = "Stop"
 $ImageName = "aeroagent:v1"
 $ContainerName = "aeroagent-app"
+$RepoRoot = Split-Path -Parent $PSScriptRoot
+Set-Location $RepoRoot
 
-Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "✈️  BRVA AeroAgent - Podman Engine Execution Helper" -ForegroundColor Cyan
-Write-Host "==========================================================" -ForegroundColor Cyan
+Write-Host "=========================================================="
+Write-Host "BRVA Agent - Podman One-Click Deployment Helper (Windows)"
+Write-Host "=========================================================="
 
-$Engine = ""
-if (Get-Command podman -ErrorAction SilentlyContinue) {
-    $Engine = "podman"
-} elseif (Get-Command docker -ErrorAction SilentlyContinue) {
-    $Engine = "docker"
-} else {
-    Write-Host "❌ Error: Neither 'podman' nor 'docker' engine was found on PATH." -ForegroundColor Red
-    Write-Host "Please install Podman Desktop or Podman CLI." -ForegroundColor Yellow
+# 1. Verify Podman CLI is installed
+if (-not (Get-Command podman -ErrorAction SilentlyContinue)) {
+    Write-Host "[ERROR] Podman CLI was not found on PATH." -ForegroundColor Red
+    Write-Host "Install Podman Desktop or run: winget install RedHat.Podman" -ForegroundColor Yellow
     exit 1
 }
 
-Write-Host "🐳 Using Container Engine: $Engine" -ForegroundColor Green
+# 2. Ensure Podman Linux VM is initialized and running (clean Windows machine support)
+$null = podman info 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[INFO] Podman engine is not ready. Checking Podman VM..." -ForegroundColor Yellow
+    $machines = (podman machine list --format "{{.Name}}" 2>$null)
+    if (-not $machines) {
+        Write-Host "[INFO] No Podman VM found. Running 'podman machine init'..." -ForegroundColor Yellow
+        podman machine init
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[ERROR] 'podman machine init' failed. Ensure WSL2 is enabled ('wsl --install')." -ForegroundColor Red
+            exit 1
+        }
+    }
+    Write-Host "[INFO] Starting Podman VM ('podman machine start')..." -ForegroundColor Yellow
+    podman machine start
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[ERROR] 'podman machine start' failed." -ForegroundColor Red
+        exit 1
+    }
+}
+
+# 3. Ensure .env exists (auto-copy from .env.example on clean clone)
+if (-not (Test-Path ".env") -and (Test-Path ".env.example")) {
+    Copy-Item ".env.example" ".env"
+    Write-Host "[INFO] Created .env from .env.example (zero-key offline mode works out of the box)." -ForegroundColor Yellow
+}
+
+$EnvArgs = @()
+if (Test-Path ".env") {
+    $EnvArgs = @("--env-file", ".env")
+}
+$CommonRunArgs = @(
+    "--add-host=host.containers.internal:host-gateway",
+    "-e", "NO_PROXY=localhost,127.0.0.1,192.168.0.216,host.containers.internal"
+)
+
+function Ensure-Image {
+    $null = podman image exists $ImageName 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[INFO] Image '$ImageName' not found. Building from Containerfile..." -ForegroundColor Yellow
+        podman build -t $ImageName -f Containerfile .
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[ERROR] podman build failed." -ForegroundColor Red
+            exit 1
+        }
+    }
+}
 
 switch ($Mode) {
     "--build" {
-        Write-Host "🔨 Building image $ImageName..." -ForegroundColor Yellow
-        & $Engine build -t $ImageName .
-        Write-Host "✅ Build completed successfully." -ForegroundColor Green
+        Write-Host "[BUILD] Building image $ImageName from Containerfile..."
+        podman build -t $ImageName -f Containerfile .
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        Write-Host "[OK] Build completed." -ForegroundColor Green
     }
     "--cli" {
-        Write-Host "🚀 Launching AeroAgent in Interactive CLI Mode..." -ForegroundColor Yellow
-        & $Engine run -it --rm $ImageName python -m src.ui.cli
+        Ensure-Image
+        Write-Host "[RUN] Launching BRVA Agent CLI inside Podman..."
+        podman run -it --rm @CommonRunArgs @EnvArgs $ImageName python -m src.ui.cli
+    }
+    "--ollama-check" {
+        Ensure-Image
+        $TargetUrl = if ($OllamaUrl) { $OllamaUrl } else { "http://192.168.0.216:11434" }
+        Write-Host "[CHECK] Probing Ollama server ($TargetUrl) from inside Podman container..."
+        podman run --rm @CommonRunArgs @EnvArgs $ImageName python scripts/verify_ollama_evidence.py --base-url $TargetUrl
     }
     "--test" {
-        Write-Host "🧪 Running Automated Verification & Benchmark inside Container..." -ForegroundColor Yellow
-        Write-Host "--- 1. Full Unit Test Suite (105 Tests) ---" -ForegroundColor Cyan
-        & $Engine run --rm $ImageName python -m unittest discover tests -p "test_*.py"
-        Write-Host "--- 2. End-to-End Demo Scenarios (14 Scenarios) ---" -ForegroundColor Cyan
-        & $Engine run --rm $ImageName python scripts/demo_test_suite.py
-        Write-Host "✅ All Container Test Benchmarks PASSED 100%!" -ForegroundColor Green
+        Ensure-Image
+        Write-Host "[TEST 1/3] Full Unit Test Suite (151 tests)..."
+        podman run --rm $ImageName python -m unittest discover tests -p "test_*.py"
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        Write-Host "[TEST 2/3] End-to-End Demo Scenarios (14 scenarios)..."
+        podman run --rm $ImageName python scripts/demo_test_suite.py
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        Write-Host "[TEST 3/3] Reproducible Before/After Experiment (N=20)..."
+        podman run --rm $ImageName python experiments/run_experiment.py
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        Write-Host "[OK] All container verification suites passed." -ForegroundColor Green
+    }
+    "--stop" {
+        $null = podman rm -f $ContainerName 2>$null
+        Write-Host "[OK] Stopped and removed container '$ContainerName'." -ForegroundColor Green
     }
     Default {
-        Write-Host "🌐 Starting AeroAgent Streamlit Web Dashboard on http://localhost:8501..." -ForegroundColor Yellow
-        & $Engine rm -f $ContainerName 2>$null
-        & $Engine run -d --name $ContainerName -p 8501:8501 $ImageName
-        Write-Host "✅ AeroAgent container is running!" -ForegroundColor Green
-        Write-Host "👉 Open your browser at: http://localhost:8501" -ForegroundColor Cyan
-        Write-Host "To view logs: $Engine logs -f $ContainerName"
-        Write-Host "To stop:      $Engine stop $ContainerName"
+        Ensure-Image
+        $null = podman rm -f $ContainerName 2>$null
+        Write-Host "[RUN] Starting Streamlit Web UI on http://localhost:8501 ..."
+        podman run -d --name $ContainerName -p 8501:8501 @CommonRunArgs @EnvArgs $ImageName | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[ERROR] Failed to start container '$ContainerName'." -ForegroundColor Red
+            exit 1
+        }
+        $ready = $false
+        for ($i = 0; $i -lt 20; $i++) {
+            Start-Sleep -Seconds 1
+            try {
+                $resp = Invoke-WebRequest -Uri "http://localhost:8501/_stcore/health" -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+                if ($resp.StatusCode -eq 200) {
+                    $ready = $true
+                    break
+                }
+            } catch {
+                # still booting
+            }
+        }
+        if ($ready) {
+            Write-Host "[OK] BRVA Agent is running at http://localhost:8501" -ForegroundColor Green
+        } else {
+            Write-Host "[INFO] Container started. Check logs with: podman logs -f $ContainerName" -ForegroundColor Yellow
+        }
+        Write-Host "Stop command: .\scripts\run_podman.ps1 --stop"
     }
 }

@@ -101,10 +101,15 @@ load_secret_file()
 
 
 SUPPORTED_PROVIDERS = ["gemini", "ollama", "offline", "auto"]
+SUPPORTED_ROUTING_MODES = ["hybrid", "llm_first", "deterministic"]
 SUPPORTED_GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
 ]
 SUPPORTED_OLLAMA_MODELS = [
+    "qwen2.5:7b",
+    "qwen2.5:3b",
+    "llama3.2:3b",
+    "llama3.1:8b",
     "llama3",
     "qwen2.5",
     "mistral",
@@ -127,10 +132,13 @@ class Config:
     # LLM Provider Configuration ('auto' | 'ollama' | 'gemini' | 'offline')
     LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "auto").lower()
 
-    # Ollama Settings (Local or LAN Server)
+    # Routing Mode ('hybrid' | 'llm_first' | 'deterministic')
+    ROUTING_MODE: str = os.getenv("ROUTING_MODE", "hybrid").lower()
+
+    # Ollama Settings (Local or LAN Server, e.g. http://192.168.0.216:11434)
     OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
     OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "llama3")
-    OLLAMA_TIMEOUT_SECONDS: float = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "30.0"))
+    OLLAMA_TIMEOUT_SECONDS: float = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "60.0"))
 
     # Gemini Settings (Google Cloud AI)
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY") or os.getenv("LLM_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
@@ -157,9 +165,10 @@ class Config:
     def refresh(self):
         """Reload attributes from environment variables."""
         self.LLM_PROVIDER = os.getenv("LLM_PROVIDER", "auto").lower()
+        self.ROUTING_MODE = os.getenv("ROUTING_MODE", "hybrid").lower()
         self.OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
         self.OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3")
-        self.OLLAMA_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "30.0"))
+        self.OLLAMA_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "60.0"))
         self.GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("LLM_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
         self.GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
         self.BRVA_API_BASE_URL = clean_api_url(os.getenv("BRVA_API_BASE_URL") or os.getenv("API_SERVER") or "https://api.eva-virtual.com")

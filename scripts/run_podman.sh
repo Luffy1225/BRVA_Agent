@@ -1,70 +1,118 @@
 #!/bin/bash
 # ==========================================================
-# BRVA AeroAgent Podman Execution Helper Script
-# For Professor / TA Evaluation & Cross-Platform Verification
+# BRVA Agent - Podman-Only One-Click Deployment Helper (Linux / macOS)
+# Handles: clean machine check -> Podman VM init/start (macOS) -> .env init
+#          -> Containerfile build -> run / test / Ollama probe
 # ==========================================================
 
-set -e
+set -euo pipefail
 
 IMAGE_NAME="aeroagent:v1"
 CONTAINER_NAME="aeroagent-app"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$REPO_ROOT"
 
 echo "=========================================================="
-echo "✈️  BRVA AeroAgent - Podman Engine Execution Helper"
+echo "BRVA Agent - Podman One-Click Deployment Helper"
 echo "=========================================================="
 
-CONTAINER_ENGINE=""
-if command -v podman &> /dev/null; then
-    CONTAINER_ENGINE="podman"
-elif command -v docker &> /dev/null; then
-    CONTAINER_ENGINE="docker"
-else
-    echo "❌ Error: Neither 'podman' nor 'docker' engine was found on PATH."
-    echo "Please install Podman: https://podman.io/"
+# 1. Verify Podman CLI is installed
+if ! command -v podman &> /dev/null; then
+    echo "[ERROR] Podman CLI was not found on PATH."
+    echo "Install Podman: https://podman.io/docs/installation"
     exit 1
 fi
 
-echo "🐳 Using Container Engine: $CONTAINER_ENGINE"
+# 2. Ensure Podman engine is ready (auto init/start VM on macOS / rootless VM setups)
+if ! podman info &> /dev/null; then
+    echo "[INFO] Podman engine is not ready. Checking Podman VM..."
+    if [ "$(uname -s)" = "Darwin" ]; then
+        if [ -z "$(podman machine list --format '{{.Name}}' 2>/dev/null || true)" ]; then
+            echo "[INFO] No Podman VM found. Running 'podman machine init'..."
+            podman machine init
+        fi
+        echo "[INFO] Starting Podman VM ('podman machine start')..."
+        podman machine start
+    else
+        echo "[ERROR] Podman engine is unreachable. Please verify rootless podman setup."
+        exit 1
+    fi
+fi
+
+# 3. Ensure .env exists (auto-copy from .env.example on clean clone)
+if [ ! -f ".env" ] && [ -f ".env.example" ]; then
+    cp .env.example .env
+    echo "[INFO] Created .env from .env.example (zero-key offline mode works out of the box)."
+fi
+
+ENV_ARGS=()
+if [ -f ".env" ]; then
+    ENV_ARGS=(--env-file .env)
+fi
+COMMON_RUN_ARGS=(
+    --add-host=host.containers.internal:host-gateway
+    -e NO_PROXY=localhost,127.0.0.1,192.168.0.216,host.containers.internal
+)
+
+ensure_image() {
+    if ! podman image exists "$IMAGE_NAME" 2>/dev/null; then
+        echo "[INFO] Image '$IMAGE_NAME' not found. Building from Containerfile..."
+        podman build -t "$IMAGE_NAME" -f Containerfile .
+    fi
+}
 
 MODE="${1:---web}"
 
 case "$MODE" in
     --build)
-        echo "🔨 Building image $IMAGE_NAME..."
-        $CONTAINER_ENGINE build -t $IMAGE_NAME .
-        echo "✅ Build completed successfully."
+        echo "[BUILD] Building image $IMAGE_NAME from Containerfile..."
+        podman build -t "$IMAGE_NAME" -f Containerfile .
+        echo "[OK] Build completed."
         ;;
     --cli)
-        echo "🚀 Launching AeroAgent in Interactive CLI Mode..."
-        if ! $CONTAINER_ENGINE image inspect $IMAGE_NAME &> /dev/null; then
-            echo "Image $IMAGE_NAME not found. Building first..."
-            $CONTAINER_ENGINE build -t $IMAGE_NAME .
-        fi
-        $CONTAINER_ENGINE run -it --rm $IMAGE_NAME python -m src.ui.cli
+        ensure_image
+        echo "[RUN] Launching BRVA Agent CLI inside Podman..."
+        podman run -it --rm "${COMMON_RUN_ARGS[@]}" "${ENV_ARGS[@]}" "$IMAGE_NAME" python -m src.ui.cli
+        ;;
+    --ollama-check)
+        ensure_image
+        TARGET_URL="${2:-http://192.168.0.216:11434}"
+        echo "[CHECK] Probing Ollama server ($TARGET_URL) from inside Podman container..."
+        podman run --rm "${COMMON_RUN_ARGS[@]}" "${ENV_ARGS[@]}" "$IMAGE_NAME" python scripts/verify_ollama_evidence.py --base-url "$TARGET_URL"
         ;;
     --test)
-        echo "🧪 Running Automated Verification & Benchmark inside Container..."
-        if ! $CONTAINER_ENGINE image inspect $IMAGE_NAME &> /dev/null; then
-            echo "Image $IMAGE_NAME not found. Building first..."
-            $CONTAINER_ENGINE build -t $IMAGE_NAME .
-        fi
-        echo "--- 1. Full Unit Test Suite (105 Tests) ---"
-        $CONTAINER_ENGINE run --rm $IMAGE_NAME python -m unittest discover tests -p "test_*.py"
-        echo "--- 2. End-to-End Demo Scenarios (14 Scenarios) ---"
-        $CONTAINER_ENGINE run --rm $IMAGE_NAME python scripts/demo_test_suite.py
-        echo "✅ All Container Test Benchmarks PASSED 100%!"
+        ensure_image
+        echo "[TEST 1/3] Full Unit Test Suite (151 tests)..."
+        podman run --rm "$IMAGE_NAME" python -m unittest discover tests -p "test_*.py"
+        echo "[TEST 2/3] End-to-End Demo Scenarios (14 scenarios)..."
+        podman run --rm "$IMAGE_NAME" python scripts/demo_test_suite.py
+        echo "[TEST 3/3] Reproducible Before/After Experiment (N=20)..."
+        podman run --rm "$IMAGE_NAME" python experiments/run_experiment.py
+        echo "[OK] All container verification suites passed."
+        ;;
+    --stop)
+        podman rm -f "$CONTAINER_NAME" 2>/dev/null || true
+        echo "[OK] Stopped and removed container '$CONTAINER_NAME'."
         ;;
     --web|*)
-        echo "🌐 Starting AeroAgent Streamlit Web Dashboard on http://localhost:8501..."
-        if ! $CONTAINER_ENGINE image inspect $IMAGE_NAME &> /dev/null; then
-            echo "Image $IMAGE_NAME not found. Building first..."
-            $CONTAINER_ENGINE build -t $IMAGE_NAME .
+        ensure_image
+        podman rm -f "$CONTAINER_NAME" 2>/dev/null || true
+        echo "[RUN] Starting Streamlit Web UI on http://localhost:8501 ..."
+        podman run -d --name "$CONTAINER_NAME" -p 8501:8501 "${COMMON_RUN_ARGS[@]}" "${ENV_ARGS[@]}" "$IMAGE_NAME" > /dev/null
+        READY=0
+        for _ in $(seq 1 20); do
+            sleep 1
+            if curl -fsS http://localhost:8501/_stcore/health > /dev/null 2>&1; then
+                READY=1
+                break
+            fi
+        done
+        if [ "$READY" -eq 1 ]; then
+            echo "[OK] BRVA Agent is running at http://localhost:8501"
+        else
+            echo "[INFO] Container started. Check logs with: podman logs -f $CONTAINER_NAME"
         fi
-        $CONTAINER_ENGINE rm -f $CONTAINER_NAME 2>/dev/null || true
-        $CONTAINER_ENGINE run -d --name $CONTAINER_NAME -p 8501:8501 $IMAGE_NAME
-        echo "✅ AeroAgent container is running!"
-        echo "👉 Open your browser at: http://localhost:8501"
-        echo "To view logs:    $CONTAINER_ENGINE logs -f $CONTAINER_NAME"
-        echo "To stop:         $CONTAINER_ENGINE stop $CONTAINER_NAME"
+        echo "Stop command: ./scripts/run_podman.sh --stop"
         ;;
 esac
