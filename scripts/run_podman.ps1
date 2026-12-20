@@ -26,16 +26,36 @@ if (-not (Get-Command podman -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
+# Helper: run native commands whose stderr is expected without terminating in PS 5.1
+function Invoke-PodmanSilent {
+    param([string[]]$Arguments)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $null = & podman @Arguments 2>&1
+        return $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
 # 2. Ensure Podman Linux VM is initialized and running (clean Windows machine support)
-$null = podman info 2>&1
-if ($LASTEXITCODE -ne 0) {
+$infoExit = Invoke-PodmanSilent -Arguments @("info")
+if ($infoExit -ne 0) {
     Write-Host "[INFO] Podman engine is not ready. Checking Podman VM..." -ForegroundColor Yellow
-    $machines = (podman machine list --format "{{.Name}}" 2>$null)
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $machines = (& podman machine list --format "{{.Name}}" 2>$null)
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
     if (-not $machines) {
         Write-Host "[INFO] No Podman VM found. Running 'podman machine init'..." -ForegroundColor Yellow
         podman machine init
         if ($LASTEXITCODE -ne 0) {
-            Write-Host "[ERROR] 'podman machine init' failed. Ensure WSL2 is enabled ('wsl --install')." -ForegroundColor Red
+            Write-Host "[ERROR] 'podman machine init' failed." -ForegroundColor Red
+            Write-Host "If you see HCS_E_HYPERV_NOT_INSTALLED: run 'wsl.exe --install --no-distribution' as Administrator, reboot, and confirm BIOS VT-x/SVM virtualization is enabled." -ForegroundColor Yellow
             exit 1
         }
     }
@@ -63,8 +83,8 @@ $CommonRunArgs = @(
 )
 
 function Ensure-Image {
-    $null = podman image exists $ImageName 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    $existsExit = Invoke-PodmanSilent -Arguments @("image", "exists", $ImageName)
+    if ($existsExit -ne 0) {
         Write-Host "[INFO] Image '$ImageName' not found. Building from Containerfile..." -ForegroundColor Yellow
         podman build -t $ImageName -f Containerfile .
         if ($LASTEXITCODE -ne 0) {
@@ -106,12 +126,12 @@ switch ($Mode) {
         Write-Host "[OK] All container verification suites passed." -ForegroundColor Green
     }
     "--stop" {
-        $null = podman rm -f $ContainerName 2>$null
+        $null = Invoke-PodmanSilent -Arguments @("rm", "-f", $ContainerName)
         Write-Host "[OK] Stopped and removed container '$ContainerName'." -ForegroundColor Green
     }
     Default {
         Ensure-Image
-        $null = podman rm -f $ContainerName 2>$null
+        $null = Invoke-PodmanSilent -Arguments @("rm", "-f", $ContainerName)
         Write-Host "[RUN] Starting Streamlit Web UI on http://localhost:8501 ..."
         podman run -d --name $ContainerName -p 8501:8501 @CommonRunArgs @EnvArgs $ImageName | Out-Null
         if ($LASTEXITCODE -ne 0) {
