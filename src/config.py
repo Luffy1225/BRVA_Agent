@@ -25,9 +25,30 @@ except ImportError:
                     os.environ.setdefault(k.strip(), v.strip())
 
 
+ALLOWED_ENV_KEYS = {
+    "BRVA_API_BASE_URL",
+    "OFFICIAL_TEST_TOKEN",
+    "BRVA_AGENT_API_KEY",
+    "GEMINI_API_KEY",
+    "GEMINI_MODEL",
+    "LLM_PROVIDER",
+    "OLLAMA_BASE_URL",
+    "OLLAMA_MODEL",
+    "TEST_PILOT_USERNAME",
+    "TEST_PILOT_PASSWORD",
+    "MAX_REFLECTION_RETRIES",
+    "AGENT_TIMEOUT",
+    "ROUTING_MODE",
+}
+
+
+def _sanitize_env_value(value: Any) -> str:
+    return str(value).replace("\r", "").replace("\n", "")
+
+
 def parse_secret_string(content: str) -> Dict[str, str]:
     """
-    Parses key-value pairs from a text string (e.g. sercet.txt, secret.txt, or uploaded file),
+    Parses allowlisted key-value pairs from a text string (e.g. sercet.txt, secret.txt, or uploaded file),
     sets corresponding environment variables, and returns a dictionary of mapped settings.
     """
     loaded: Dict[str, str] = {}
@@ -38,8 +59,7 @@ def parse_secret_string(content: str) -> Dict[str, str]:
         if "=" in line:
             k, v = line.split("=", 1)
             k = k.strip()
-            v = v.strip().strip("'").strip('"')
-            os.environ[k] = v
+            v = _sanitize_env_value(v.strip().strip("'").strip('"'))
             ku = k.upper()
             if ku in ("API_SERVER", "BRVA_API_BASE_URL", "BASE_URL"):
                 os.environ["BRVA_API_BASE_URL"] = v
@@ -59,8 +79,9 @@ def parse_secret_string(content: str) -> Dict[str, str]:
             elif ku in ("TEST_PILOT_PASSWORD", "PILOT_PASSWORD", "CREWCENTER_PASSWORD", "TEST_PASSWORD"):
                 os.environ["TEST_PILOT_PASSWORD"] = v
                 loaded["TEST_PILOT_PASSWORD"] = v
-            else:
-                loaded[k] = v
+            elif ku in ALLOWED_ENV_KEYS:
+                os.environ[ku] = v
+                loaded[ku] = v
     return loaded
 
 
@@ -76,11 +97,6 @@ def load_secret_file(target_path: Optional[Path] = None) -> Dict[str, str]:
         ROOT_DIR / ".env.txt",
         ROOT_DIR / "secret.txt",
         ROOT_DIR / "sercet.txt",
-        ROOT_DIR.parent / ".env",
-        ROOT_DIR.parent / "env",
-        ROOT_DIR.parent / ".env.txt",
-        ROOT_DIR.parent / "secret.txt",
-        ROOT_DIR.parent / "sercet.txt",
     ]
     for s_path in targets:
         if s_path and s_path.exists():
@@ -200,11 +216,15 @@ def update_runtime_config(updates: Dict[str, Any], persist_to_env: bool = False,
     Updates runtime environment variables and config object.
     Optionally persists updates to the .env file or sercet.txt.
     """
+    filtered_updates: Dict[str, Any] = {}
     for k, v in updates.items():
-        val_str = str(v)
+        if k not in ALLOWED_ENV_KEYS:
+            continue
+        val_str = _sanitize_env_value(v)
         if k == "BRVA_API_BASE_URL":
             val_str = clean_api_url(val_str)
         os.environ[k] = val_str
+        filtered_updates[k] = val_str
         if hasattr(config, k):
             if isinstance(getattr(config, k), float):
                 setattr(config, k, float(val_str))
@@ -213,11 +233,11 @@ def update_runtime_config(updates: Dict[str, Any], persist_to_env: bool = False,
             else:
                 setattr(config, k, val_str)
 
-    if persist_to_env:
-        save_config_to_env(updates)
+    if persist_to_env and filtered_updates:
+        save_config_to_env(filtered_updates)
 
-    if persist_to_secret:
-        save_config_to_secret_file(updates)
+    if persist_to_secret and filtered_updates:
+        save_config_to_secret_file(filtered_updates)
 
     # Synchronize backend client if initialized
     try:
@@ -263,7 +283,7 @@ def save_config_to_secret_file(updates: Dict[str, Any]) -> bool:
                         matched_val = updates[k]
 
                     if matched_val is not None:
-                        new_lines.append(f"{k}={matched_val}\n")
+                        new_lines.append(f"{k}={_sanitize_env_value(matched_val)}\n")
                         updated_keys.add(k)
                         continue
                 new_lines.append(line)
@@ -296,15 +316,15 @@ def save_config_to_env(updates: Dict[str, Any]) -> bool:
         if trimmed and not trimmed.startswith("#") and "=" in trimmed:
             k, _ = trimmed.split("=", 1)
             k = k.strip()
-            if k in updates:
-                new_lines.append(f"{k}={updates[k]}\n")
+            if k in updates and k in ALLOWED_ENV_KEYS:
+                new_lines.append(f"{k}={_sanitize_env_value(updates[k])}\n")
                 updated_keys.add(k)
                 continue
         new_lines.append(line)
 
     for k, v in updates.items():
-        if k not in updated_keys:
-            new_lines.append(f"{k}={v}\n")
+        if k not in updated_keys and k in ALLOWED_ENV_KEYS:
+            new_lines.append(f"{k}={_sanitize_env_value(v)}\n")
 
     try:
         with open(env_file, "w", encoding="utf-8") as f:

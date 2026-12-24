@@ -797,8 +797,8 @@ def render_simbrief_ofp_card(simbrief_data: Dict[str, Any]):
                     📋 BRVA CrewCenter 內部簽派放行單
                 </div>
                 <div style="font-size: 0.9em; color: #cbd5e1; line-height: 1.6;">
-                    • 執飛航班：<b>{flt}</b> ｜ 執飛飛官：<code>{pilot}</code><br/>
-                    • 航線起訖：<b>{dep} 🛫 ➔ {arr} 🛬</b> ｜ 機型：<code>{actype}</code><br/>
+                    • 執飛航班：<b>{html.escape(str(flt))}</b> ｜ 執飛飛官：<code>{html.escape(str(pilot))}</code><br/>
+                    • 航線起訖：<b>{html.escape(str(dep))} 🛫 ➔ {html.escape(str(arr))} 🛬</b> ｜ 機型：<code>{html.escape(str(actype))}</code><br/>
                     • 放行狀態：<span style="color: #34d399; font-weight: bold;">✅ 已核准 (ACTIVE DISPATCH)</span>
                 </div>
             </div>
@@ -847,7 +847,7 @@ def render_simbrief_ofp_card(simbrief_data: Dict[str, Any]):
                             SimBrief 營運飛行計畫書 (OFP Release)
                         </span>
                         <div style="font-size: 0.95em; color: #94a3b8; margin-top: 2px;">
-                            呼號：<b style="color: #f1f5f9;">{flt}</b> ｜ 機型：<b style="color: #f1f5f9;">{actype}</b> ｜ 起訖：<b style="color: #f1f5f9;">{dep} ➔ {arr}</b> ｜ 飛官：<b style="color: #f1f5f9;">{pilot}</b>
+                            呼號：<b style="color: #f1f5f9;">{html.escape(str(flt))}</b> ｜ 機型：<b style="color: #f1f5f9;">{html.escape(str(actype))}</b> ｜ 起訖：<b style="color: #f1f5f9;">{html.escape(str(dep))} ➔ {html.escape(str(arr))}</b> ｜ 飛官：<b style="color: #f1f5f9;">{html.escape(str(pilot))}</b>
                         </div>
                     </div>
                 </div>
@@ -907,10 +907,10 @@ def render_simbrief_ofp_card(simbrief_data: Dict[str, Any]):
             st.markdown(
                 f"""
                 <div style="font-size: 1.05em; color: #f1f5f9; line-height: 2.1;">
-                    • <b>預估飛行時間 (Time Enroute)</b>：<span style="color: #38bdf8; font-weight: 700; font-size: 1.2em;">{time_enroute}</span><br/>
-                    • <b>預估區塊時間 (Block Time)</b>：<span style="color: #67e8f9; font-weight: 600; font-size: 1.1em;">{block_time}</span><br/>
-                    • <b>預定離場時間 (Sched Out)</b>：<span style="color: #e2e8f0; font-weight: 600; font-size: 1.05em;">{sched_o}</span><br/>
-                    • <b>預定抵達時間 (Sched In)</b>：<span style="color: #e2e8f0; font-weight: 600; font-size: 1.05em;">{sched_i}</span>
+                    • <b>預估飛行時間 (Time Enroute)</b>：<span style="color: #38bdf8; font-weight: 700; font-size: 1.2em;">{html.escape(str(time_enroute))}</span><br/>
+                    • <b>預估區塊時間 (Block Time)</b>：<span style="color: #67e8f9; font-weight: 600; font-size: 1.1em;">{html.escape(str(block_time))}</span><br/>
+                    • <b>預定離場時間 (Sched Out)</b>：<span style="color: #e2e8f0; font-weight: 600; font-size: 1.05em;">{html.escape(str(sched_o))}</span><br/>
+                    • <b>預定抵達時間 (Sched In)</b>：<span style="color: #e2e8f0; font-weight: 600; font-size: 1.05em;">{html.escape(str(sched_i))}</span>
                 </div>
                 """,
                 unsafe_allow_html=True
@@ -930,7 +930,7 @@ def render_simbrief_ofp_card(simbrief_data: Dict[str, Any]):
             st.markdown(
                 f"""
                 <div style="font-size: 1.05em; color: #f1f5f9; line-height: 2.1;">
-                    • <b>總商載 (Payload)</b>：<span style="color: #facc15; font-weight: 700; font-size: 1.2em;">{payload:,} kg</span> <span style="font-size: 0.9em; color: #94a3b8;">(旅客 {pax} 人 ｜ 貨物 {cargo:,} kg)</span><br/>
+                    • <b>總商載 (Payload)</b>：<span style="color: #facc15; font-weight: 700; font-size: 1.2em;">{payload:,} kg</span> <span style="font-size: 0.9em; color: #94a3b8;">(旅客 {html.escape(str(pax))} 人 ｜ 貨物 {cargo:,} kg)</span><br/>
                     • <b>預估零燃油重 (ZFW)</b>：<span style="color: #e2e8f0; font-weight: 600; font-size: 1.1em;">{zfw:,} kg</span> <span style="font-size: 0.88em; color: #94a3b8;">(上限: {max_zfw:,} kg)</span><br/>
                     • <b>預估起飛總重 (TOW)</b>：<span style="color: #e2e8f0; font-weight: 600; font-size: 1.1em;">{tow:,} kg</span> <span style="font-size: 0.88em; color: #94a3b8;">(上限: {max_tow:,} kg)</span><br/>
                     • <b>預估降落重量 (LDW)</b>：<span style="color: #e2e8f0; font-weight: 600; font-size: 1.1em;">{ldw:,} kg</span> <span style="font-size: 0.88em; color: #94a3b8;">(上限: {max_ldw:,} kg)</span>
@@ -949,11 +949,11 @@ def render_simbrief_ofp_card(simbrief_data: Dict[str, Any]):
             st.markdown(
                 f"""
                 <div style="font-size: 1.05em; color: #f1f5f9; line-height: 2.1;">
-                    • <b>起降跑道</b>：離場 <b style="color: #38bdf8; font-size: 1.1em;">RWY {dep_rwy}</b> 🛫 ➔ 進場 <b style="color: #34d399; font-size: 1.1em;">RWY {arr_rwy}</b> 🛬<br/>
-                    • <b>巡航高度</b>：<span style="color: #c084fc; font-weight: 700; font-size: 1.2em;">{cruise_alt}</span> ｜ <b>成本指數</b>：<span style="color: #e2e8f0; font-weight: 600; font-size: 1.1em;">CI {ci}</span><br/>
-                    • <b>航路風向風速</b>：<span style="color: #e2e8f0; font-weight: 600; font-size: 1.1em;">{wind_dir}° / {wind_spd} kts</span> <span style="color: #34d399;">(順風分量: +{wind_comp} kts)</span><br/>
-                    • <b>航程距離</b>：大圓 <b>{gc_d} NM</b> ｜ 空中 <b>{air_d} NM</b><br/>
-                    • <b>法定備降場</b>：<span style="color: #facc15; font-weight: 700; font-size: 1.1em;">{alt_icao}</span> <span style="font-size: 0.88em; color: #94a3b8;">({alt_name})</span>
+                    • <b>起降跑道</b>：離場 <b style="color: #38bdf8; font-size: 1.1em;">RWY {html.escape(str(dep_rwy))}</b> 🛫 ➔ 進場 <b style="color: #34d399; font-size: 1.1em;">RWY {html.escape(str(arr_rwy))}</b> 🛬<br/>
+                    • <b>巡航高度</b>：<span style="color: #c084fc; font-weight: 700; font-size: 1.2em;">{html.escape(str(cruise_alt))}</span> ｜ <b>成本指數</b>：<span style="color: #e2e8f0; font-weight: 600; font-size: 1.1em;">CI {html.escape(str(ci))}</span><br/>
+                    • <b>航路風向風速</b>：<span style="color: #e2e8f0; font-weight: 600; font-size: 1.1em;">{html.escape(str(wind_dir))}° / {html.escape(str(wind_spd))} kts</span> <span style="color: #34d399;">(順風分量: +{html.escape(str(wind_comp))} kts)</span><br/>
+                    • <b>航程距離</b>：大圓 <b>{html.escape(str(gc_d))} NM</b> ｜ 空中 <b>{html.escape(str(air_d))} NM</b><br/>
+                    • <b>法定備降場</b>：<span style="color: #facc15; font-weight: 700; font-size: 1.1em;">{html.escape(str(alt_icao))}</span> <span style="font-size: 0.88em; color: #94a3b8;">({html.escape(str(alt_name))})</span>
                 </div>
                 """,
                 unsafe_allow_html=True

@@ -90,7 +90,7 @@ class TestTelemetryFileValidation(unittest.TestCase):
     # 3. Non-CSV Extensions (.png, .pdf, .txt)
     # ------------------------------------------------------------------
     def test_non_csv_extensions_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=config.DATA_DIR) as tmp:
             for ext, payload in [
                 (".png", b"\x89PNG\r\n\x1a\nfake png"),
                 (".pdf", b"%PDF-1.4 fake pdf"),
@@ -113,7 +113,7 @@ class TestTelemetryFileValidation(unittest.TestCase):
             ("fake_zip.csv", b"PK\x03\x04\x14\x00\x00\x00\x08\x00"),
             ("null_bytes.csv", b"timestamp,phase\x00\x00,gs_kts\n"),
         ]
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=config.DATA_DIR) as tmp:
             for fname, payload in samples:
                 p = Path(tmp) / fname
                 p.write_bytes(payload)
@@ -132,7 +132,7 @@ class TestTelemetryFileValidation(unittest.TestCase):
             ("fake_html.csv", "<!DOCTYPE html><html><body>not csv</body></html>"),
             ("fake_xml.csv", "<?xml version='1.0'?><flight><phase>CRUISE</phase></flight>"),
         ]
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=config.DATA_DIR) as tmp:
             for fname, text in samples:
                 p = Path(tmp) / fname
                 p.write_text(text, encoding="utf-8")
@@ -150,7 +150,7 @@ class TestTelemetryFileValidation(unittest.TestCase):
         self.assertEqual(v_routes["status"], "INVALID_TELEMETRY_SCHEMA")
         self.assertIn("航網", v_routes["error"])
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=config.DATA_DIR) as tmp:
             p = Path(tmp) / "expenses.csv"
             p.write_text("date,amount,item\n2026-01-01,150,coffee\n", encoding="utf-8")
             v_rand = validate_telemetry_file(str(p))
@@ -161,7 +161,7 @@ class TestTelemetryFileValidation(unittest.TestCase):
     # 7. Invalid Aviation Phases & Physically Impossible Data
     # ------------------------------------------------------------------
     def test_invalid_phases_and_impossible_values_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=config.DATA_DIR) as tmp:
             bad_phase = Path(tmp) / "bad_phase.csv"
             bad_phase.write_text(
                 "timestamp,phase,ias_kts,gs_kts,alt_ft,touchdown_g\n"
@@ -210,7 +210,7 @@ class TestTelemetryFileValidation(unittest.TestCase):
     # 8. Agent Routing, Memory Protection & Web Upload Helpers
     # ------------------------------------------------------------------
     def test_agent_rejects_wrong_files_and_protects_working_memory(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=config.DATA_DIR) as tmp:
             bad_csv = Path(tmp) / "fake_routes.csv"
             bad_csv.write_text(
                 "Flight Number,Dept. Airport(ICAO),Arr. Airport(ICAO),Aircraft(ICAO)\n"
@@ -218,7 +218,7 @@ class TestTelemetryFileValidation(unittest.TestCase):
                 encoding="utf-8",
             )
             resp1, trace1 = self.agent.run(
-                f"請幫我驗證並審查這個上傳檔案：{bad_csv}",
+                f"請幫我驗證並審查這個上傳檔案：{bad_csv.relative_to(config.DATA_DIR)}",
                 user_context=self.auth_user,
                 verbose=False,
                 return_trace=True,
@@ -233,7 +233,7 @@ class TestTelemetryFileValidation(unittest.TestCase):
             bad_ext = Path(tmp) / "screenshot.png"
             bad_ext.write_bytes(b"\x89PNG\r\n\x1a\nfake")
             resp2, trace2 = self.agent.run(
-                f"請幫我審查這份檔案：{bad_ext}",
+                f"請幫我審查這份檔案：{bad_ext.relative_to(config.DATA_DIR)}",
                 user_context=self.auth_user,
                 verbose=False,
                 return_trace=True,
@@ -247,7 +247,7 @@ class TestTelemetryFileValidation(unittest.TestCase):
     def test_web_upload_helpers_save_and_precheck(self):
         from src.ui import web
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=config.DATA_DIR) as tmp:
             with patch.object(web, "_get_upload_dir", return_value=Path(tmp)):
                 fake = _FakeUploadedFile(
                     "../../evil dir/test_pass.csv",

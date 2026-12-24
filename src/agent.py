@@ -299,7 +299,7 @@ class BRVAAgent:
                 )
                 return self._finish_run(resp, return_trace, {"mode": "auth_demo", "tool_calls": 0, "llm_calls": 0, "reflection_retries": 0, "elapsed_ms": (time.perf_counter() - start_time) * 1000})
             self._add_trace_thought("測試飛官一鍵切換", "偵測到測試飛官切換請求，向後端授權 API 驗證環境設定之示範 Token...")
-            self._add_trace_tool_call("backend_client.verify_token", f"backend_client.verify_token(token='{official_demo_token[:18]}...')")
+            self._add_trace_tool_call("backend_client.verify_token", "backend_client.verify_token(token='[REDACTED]')")
             from src.client import backend_client
             val_res = backend_client.verify_token(official_demo_token)
             if val_res and val_res.get("valid") and val_res.get("user"):
@@ -336,7 +336,7 @@ class BRVAAgent:
         if link_match:
             raw_token = link_match.group(1).strip()
             self._add_trace_thought("飛官個人 Token 驗證", "解析使用者提供之 Token，向後端授權伺服器驗證身分...")
-            self._add_trace_tool_call("backend_client.verify_token", f"backend_client.verify_token(token='{raw_token[:18]}...')")
+            self._add_trace_tool_call("backend_client.verify_token", "backend_client.verify_token(token='[REDACTED]')")
             from src.client import backend_client
             val_res = backend_client.verify_token(raw_token)
             if val_res and val_res.get("valid") and val_res.get("user"):

@@ -65,21 +65,40 @@ class TelemetryOutput(BaseModel):
 
 
 def _resolve_telemetry_path(actual_path: str) -> Optional[Path]:
-    """Resolves a telemetry path across CWD, DATA_DIR, and DATA_DIR/uploads."""
+    """Resolves a telemetry path strictly confined to DATA_DIR or DATA_DIR/uploads."""
     if not actual_path:
         return None
+    from src.config import config
+
+    allowed_roots = [
+        config.DATA_DIR.resolve(),
+        (config.DATA_DIR / "uploads").resolve(),
+    ]
     cand = Path(actual_path)
-    if cand.exists() and cand.is_file():
-        return cand
-    if not cand.is_absolute():
-        from src.config import config
+
+    def _is_confined(resolved_path: Path) -> bool:
+        for root in allowed_roots:
+            try:
+                if resolved_path.is_relative_to(root):
+                    return True
+            except ValueError:
+                continue
+        return False
+
+    try:
+        if cand.is_absolute():
+            resolved = cand.resolve()
+            if _is_confined(resolved) and resolved.exists() and resolved.is_file():
+                return resolved
+            return None
+
         for base in (config.DATA_DIR, config.DATA_DIR / "uploads"):
-            p = base / actual_path
-            if p.exists() and p.is_file():
-                return p
-            p_name = base / cand.name
-            if p_name.exists() and p_name.is_file():
-                return p_name
+            for candidate in (base / actual_path, base / cand.name):
+                resolved = candidate.resolve()
+                if _is_confined(resolved) and resolved.exists() and resolved.is_file():
+                    return resolved
+    except (OSError, RuntimeError):
+        return None
     return None
 
 
@@ -170,14 +189,23 @@ def validate_telemetry_file(file_path: str) -> Dict[str, Any]:
             file_label=target_path.name,
         )
 
-    # 2. Magic-byte / Binary / Disguised Format Check
+    # 2. File size cap + Magic-byte / Binary / Disguised Format Check
+    MAX_TELEMETRY_BYTES = 10 * 1024 * 1024  # 10 MB
     try:
+        file_size = target_path.stat().st_size
+        if file_size > MAX_TELEMETRY_BYTES:
+            return _build_rejected_response(
+                status="FILE_TOO_LARGE",
+                headline="❌ **檔案過大 (FILE TOO LARGE)**",
+                reason_list=["黑盒子遙測檔案大小超過 10 MB 上限"],
+                file_label=target_path.name,
+            )
         raw_bytes = target_path.read_bytes()
-    except Exception as e:
+    except Exception:
         return _build_rejected_response(
             status="PARSE_ERROR",
             headline="❌ **檔案讀取失敗 (READ ERROR)**",
-            reason_list=[f"無法讀取檔案內容：{e}"],
+            reason_list=["無法讀取指定的遙測檔案內容"],
             file_label=target_path.name,
         )
 
