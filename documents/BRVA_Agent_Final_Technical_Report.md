@@ -6,7 +6,7 @@
 
 BRVA Agent 是給長榮虛擬航空（BRVA）飛官與教官使用的容器化 AI 助理。它整合 22 項對外工具、BM25 規章檢索、CrewCenter 後端 API、PER 任務編排與確定性安全護欄，可接 Ollama、Gemini 或純規則模式執行。
 
-- 倉儲：`https://github.com/Luffy1225/BRVA_Agent`
+- 倉儲：[https://github.com/Luffy1225/BRVA_Agent](https://github.com/Luffy1225/BRVA_Agent)
 - 測試：離線 `unittest` **177 項**通過（`Ran 185 — skipped=8`）、實機無 fallback `tests/test_live_contract.py` **8 / 8 通過**（15 個真實 `GET` 端點＋26 / 26 側邊欄按鈕＋`MN926` 負向測試）、`demo_test_suite.py --mock-backend` 14 項通過，另有 30 題 5 軌基準與 8 題多語言反例測試。
 - 期末重點變動：補 Ollama 遙測與 `json_mode`、預設 `ROUTING_MODE` 切為 `llm_first`（保留 `two_stage_llm` / `hybrid` / `deterministic`）、移除硬編碼 JWT、移除 `src/` 內 15 處靜默假資料 fallback 與 `FALLBACK_TO_LOCAL`（`BUG-417` / `BUG-418`），修復實機契約、UX 與乾淨環境 Podman 建置問題（`BUG-419`～`BUG-426`）。
 
