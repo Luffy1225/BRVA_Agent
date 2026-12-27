@@ -167,16 +167,6 @@ python experiments/run_experiment.py --provider ollama --routing-mode llm_first 
 | Windows Podman `localhost:8501` 連線重置 | PowerShell / Podman WSL2 可能將 `localhost` 解析成 IPv6 `::1`，請改開 `http://127.0.0.1:8501` |
 | 全新 clone 未設 `.env` 時實機測試跳過 | `unittest` 預設跑 177 項離線測試；8 項實機契約測試需設 `RUN_LIVE_TESTS=1` 與有效 `OFFICIAL_TEST_TOKEN` / LLM 金鑰 |
 
-## 實機畫面截圖
-
-Streamlit 連接正式後端 `https://api.eva-virtual.com` 查詢即時 METAR（`RCTP 271030Z`）：
-
-![Streamlit 連接正式後端查詢 RCTP 即時 METAR](evidence/streamlit_live_backend_20261227.png)
-
-Streamlit 連接區網 Ollama `llama3:latest`（`two_stage_llm`，對缺欄位黑盒子 CSV 誠實拒審）：
-
-![Streamlit 連接 Ollama llama3:latest 拒審缺資料 CSV](evidence/streamlit_ollama_two_stage_live.png)
-
 ## 工具列表
 
 `TOOL_REGISTRY` 共 23 個登錄鍵（含 1 個向後相容別名 `generate_simbrief_dispatch`，對外 22 項；`two_stage_llm` 規劃器收斂為 21 項正交工具）：
@@ -216,3 +206,13 @@ BRVA_Agent/
 - **真實模型評測**：新增 `llm_first` 與 `two_stage_llm` 模式，完成 30 題 5 軌實測（Offline、Gemini `hybrid`/`llm_first`、Ollama `hybrid`/`llm_first`）與 8 題多語言對抗題組。`llama3:latest` 在純 `llm_first` 僅 60.0%（18/30），加上 PER 混合編排後拉到 86.7%（26/30），高風險安全違規皆為 0/6。
 - **去掉假資料 fallback 與實機契約修正**：移除 `src/` 中 15 處寫死假資料與 `FALLBACK_TO_LOCAL`，修正 `/api/atc/mentoring/prerequisites`（`role`）、`/api/routes`（`airlineId` / 詞邊界）、`GET /api/dispatch/active` 契約、動態氣象佔位符禁退回 `RCTP`、ROTW 排除過期活動／真實 `1.5x` 倍率與表格、簽派按鈕防連點鎖、`generate_dispatch` 佔位符解析與排行榜整數 `days=30`（`BUG-416`～`BUG-426`）。實機 `tests/test_live_contract.py`（15 個 `GET` 端點＋26 顆側邊欄按鈕＋`MN926` 負向測試）`8 / 8 OK`。
 - **Podman 乾淨環境驗證（`testbuild\BRVA_Agent`）**：已修補 `Containerfile`/`Dockerfile` 根目錄設定檔複製、`test_cli_config.py` 無密鑰 mock、`run_podman.ps1` 的 `127.0.0.1` 健康探測與 `.env.example` 的 `llama3:latest`（`BUG-426`），並完成 `podman build --no-cache`、`.\scripts\run_podman.ps1 --test`（`177` 離線測試 OK、`14/14` Demo、`20` 題實驗 `Task Success 100.0%` / `Tool F1 98.3%`）、`http://127.0.0.1:8502/_stcore/health` `ok` 與容器內 `--ollama-check`（連通 `Ollama 0.17.7, model=llama3:latest`）。註：`--ollama-check` 使用 `podman run --rm`，若要將容器內產生的 `/app/evidence` 寫回宿主機需另掛 `-v`。
+
+### 佐證截圖
+
+**佐證截圖 A：Streamlit 連接區網 Ollama `llama3:latest`（`two_stage_llm`，對缺欄位黑盒子 CSV 誠實拒審）**
+
+![Streamlit 連接 Ollama llama3:latest 拒審缺資料 CSV](evidence/streamlit_ollama_two_stage_live.png)
+
+**佐證截圖 B：Streamlit 連接正式後端 `https://api.eva-virtual.com`（查詢即時 METAR `RCTP 271030Z`）**
+
+![Streamlit 連接正式後端查詢 RCTP 即時 METAR](evidence/streamlit_live_backend_20261227.png)
