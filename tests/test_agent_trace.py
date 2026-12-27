@@ -1,6 +1,7 @@
 import os
 import unittest
 from unittest.mock import patch, MagicMock
+from tests.mock_backend import fake_backend_get
 from src.agent import AeroAgent
 from src.memory import AgentMemory
 from src.context import UserContext
@@ -19,6 +20,9 @@ class TestAgentTrace(unittest.TestCase):
             points=1200,
             delegation_token="valid_delegation_jwt"
         )
+        self._get_patcher = patch("src.client.backend_client.get", side_effect=fake_backend_get)
+        self._get_patcher.start()
+        self.addCleanup(self._get_patcher.stop)
 
     @patch("requests.post")
     def test_two_turn_dispatch_flow(self, mock_post):
@@ -121,7 +125,7 @@ class TestAgentTrace(unittest.TestCase):
             provider="gemini"
         )
 
-        agent_with_llm = AeroAgent(memory=AgentMemory(), llm_provider=mock_llm)
+        agent_with_llm = AeroAgent(memory=AgentMemory(), llm_provider=mock_llm, routing_mode="hybrid")
         resp = agent_with_llm.run("幫我查飛行時數排行榜", user_context=self.auth_user, verbose=False)
 
         mock_llm.generate.assert_called_once()

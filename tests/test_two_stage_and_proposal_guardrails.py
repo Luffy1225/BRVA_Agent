@@ -92,7 +92,9 @@ class TestTwoStageAndProposalGuardrails(unittest.TestCase):
         agent = BRVAAgent(memory=AgentMemory(), llm_provider=llm, routing_mode="two_stage_llm")
         ctx = UserContext(is_authenticated=True, user_id="u1", callsign="EVA001", delegation_token="tok", scopes=["dispatch"])
 
-        with patch("src.agent.is_negated_intent", side_effect=AssertionError("Must not scan text with is_negated_intent")), \
+        from tests.mock_backend import fake_backend_get
+        with patch("src.client.backend_client.get", side_effect=fake_backend_get), \
+             patch("src.agent.is_negated_intent", side_effect=AssertionError("Must not scan text with is_negated_intent")), \
              patch("src.agent.generate_dispatch") as mock_write:
             resp = agent.run("Do not dispatch BR3 yet, just checking", user_context=ctx, verbose=False)
             mock_write.assert_not_called()
@@ -143,7 +145,9 @@ class TestTwoStageAndProposalGuardrails(unittest.TestCase):
         agent = BRVAAgent(memory=mem, llm_provider="offline", routing_mode="two_stage_llm")
         ctx = UserContext(is_authenticated=True, user_id="u1", callsign="EVA001", delegation_token="tok", scopes=["dispatch"])
 
-        with patch("src.agent.generate_dispatch", return_value={"status": "SUCCESS", "summary": "OK"}) as mock_write:
+        from tests.mock_backend import fake_backend_get
+        with patch("src.client.backend_client.get", side_effect=fake_backend_get), \
+             patch("src.agent.generate_dispatch", return_value={"status": "SUCCESS", "summary": "OK"}) as mock_write:
             res = agent.confirm_pending_dispatch(draft.proposal_id, user_context=ctx)
             mock_write.assert_called_once()
         self.assertEqual(res["status"], "SUCCESS")

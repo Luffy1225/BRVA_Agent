@@ -20,8 +20,9 @@ def query_leaderboard(
     If authenticated, returns the pilot's personal ranking position.
     If CrewCenter is disconnected or unreachable, informs the user gracefully.
     """
-    clean_cat = (category or "pilot").lower().strip()
-    clean_days = (days or "all").lower().strip()
+    clean_cat = str(category if category is not None else "pilot").lower().strip()
+    raw_days = str(days if days is not None else "all").lower().strip()
+    clean_days = raw_days.rstrip("d").strip() if raw_days.endswith("d") and raw_days[:-1].isdigit() else raw_days
     if clean_days not in ("3", "7", "30", "90", "all"):
         clean_days = "all"
 
@@ -29,7 +30,7 @@ def query_leaderboard(
     is_atc = clean_cat in ("atc", "controller", "管制", "航管")
     cat_param = "atc" if is_atc else "pilot"
 
-    clean_sort = (sort_by or "").lower().strip()
+    clean_sort = str(sort_by if sort_by is not None else "").lower().strip()
     if is_atc:
         if clean_sort in ("operations", "ops", "作業", "架次"):
             sort_param = "atcOperations"
@@ -64,6 +65,23 @@ def query_leaderboard(
     }
     res = backend_client.get("/api/leaderboard", params=params, user_token=user_token)
 
+    # Handle authentication required (401/403) separately from true server offline
+    if isinstance(res, dict) and res.get("_status_code") in (401, 403):
+        unauth_msg = (
+            "⚠️ 長官，CrewCenter 排行榜 API 目前需要登入授權才能存取！\n"
+            "請先在左側邊欄【飛官帳號連結】貼入有效的授權碼，我即可為您查詢即時排行榜數據。"
+        )
+        return {
+            "status": "UNAUTHENTICATED",
+            "category": cat_param,
+            "sort_by": sort_param,
+            "days": clean_days,
+            "top_users": [],
+            "my_rank": None,
+            "summary": unauth_msg,
+            "summary_text": unauth_msg
+        }
+
     # Handle CrewCenter Connection Offline
     if not res or not isinstance(res, dict) or not res.get("success"):
         offline_msg = "⚠️ 報告長官，目前似乎無法連線到 CrewCenter 伺服器（連線逾時或伺服器維護中），無法取得即時排行榜數據，請稍後再次嘗試。"
@@ -86,6 +104,7 @@ def query_leaderboard(
     entity_label = "航管 (ATC)" if is_atc else "飛官 (Pilot)"
     text_lines = [
         f"🏆 **長榮虛擬航空 (BRVA) 榮譽榜 · {entity_label}【{metric_label}】**",
+        "",
         f"📅 統計週期：`{period_label}`",
         ""
     ]
@@ -119,7 +138,7 @@ def query_leaderboard(
                 pts = u.get("points") or 0
                 val_str = f"`{pts:,.0f} pts`"
 
-        text_lines.append(f"• {rank_badge} {pilot_tag} ── {val_str}")
+        text_lines.append(f"- {rank_badge} {pilot_tag} ── {val_str}")
 
     # Add My Rank position if authenticated
     if my_rank_data and my_rank_data.get("rankDisplay") and my_rank_data.get("rankDisplay") != "-":
@@ -133,6 +152,8 @@ def query_leaderboard(
                 stat_formatted = f"{my_stat:.1f} fpm"
             elif sort_param in ("totalFlightTime", "flight_time"):
                 stat_formatted = f"{round(my_stat / 60, 1):,.1f} 小時"
+            elif sort_param == "pireps":
+                stat_formatted = f"{my_stat:,.0f} 架次"
             else:
                 stat_formatted = f"{my_stat:,.0f} pts"
         text_lines.append(f"🎯 **長官您的名次**：`{my_rank_disp}`（個人數值：{stat_formatted}）")

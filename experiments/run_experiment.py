@@ -36,43 +36,8 @@ from src.memory import AgentMemory
 
 
 def deterministic_backend_get(endpoint: str, params=None, user_token=None, timeout=None):
-    """Deterministic CrewCenter backend stub for reproducible benchmark evaluation."""
-    if endpoint == "/api/users/me":
-        return {
-            "success": True,
-            "user": {
-                "userId": "user_eva_888",
-                "callsign": "EVA001",
-                "username": "Captain Chen",
-                "rankName": "Senior Captain",
-                "points": 2500,
-                "flightTimeHours": 480.5,
-            },
-        }
-    if endpoint == "/api/calendar/events":
-        return {
-            "success": True,
-            "data": [
-                {
-                    "id": "ev-rotw-1",
-                    "title": "🌟 本週精選 ROTW：BR3 / BR184 雙倍哩程活動",
-                    "description": "執飛本週 ROTW 指定航線享有 2.0x 飛行點數與哩程加成！",
-                    "startTime": "2026-12-01T00:00:00Z",
-                    "endTime": "2026-12-07T23:59:59Z",
-                    "authorName": "EVA Operations",
-                    "metadata": {"isROTW": True},
-                },
-                {
-                    "id": "ev-flyin-2",
-                    "title": "🌸 BRVA 台北-成田聯合大聯飛",
-                    "description": "全員集結 RCTP 飛往 RJAA",
-                    "startTime": "2026-12-05T12:00:00Z",
-                    "endTime": "2026-12-05T16:00:00Z",
-                    "authorName": "EVA Events",
-                    "metadata": {"isROTW": False},
-                },
-            ],
-        }
+    """Deterministic CrewCenter backend stub strictly inside the experiment harness."""
+    from tests.mock_backend import fake_backend_get
     if endpoint in ("/api/store", "/api/store/items"):
         return {
             "success": True,
@@ -81,13 +46,7 @@ def deterministic_backend_get(endpoint: str, params=None, user_token=None, timeo
                 {"id": "item-2", "name": "活動優先起飛卡", "price": 800, "description": "大聯飛優先放行序號", "isActive": True},
             ],
         }
-    if endpoint == "/api/atc/stats":
-        return None
-    if endpoint == "/api/atc/mentoring/eligibility":
-        return None
-    if endpoint == "/api/fleets/live":
-        return None
-    return None
+    return fake_backend_get(endpoint, params=params, user_token=user_token, timeout=timeout)
 
 
 def make_backend_post(fail_active_dispatch: bool = False):

@@ -530,130 +530,20 @@ def generate_dispatch(
             "summary_text": offline_msg,
         }
 
-    # 3. Deterministic Offline Fallback / Evaluation Mode (user_context is None)
-    routes_database = {
-        ("RCTP", "RJAA"): {
-            "route": "RCTP/05L CHALI1A TONIK V22 MORUS Y59 SEDAC KANSU ARASI Y39 HACHI HACHI1A RJAA/16R",
-            "alt": "FL370",
-            "fuel_kgs": 18240,
-            "time": "02:40",
-            "alternate": "RJTT",
-            "ci": "035"
-        },
-        ("RCTP", "RJBB"): {
-            "route": "RCTP/05L CHALI1A TONIK V22 MORUS Y59 SEDAC KANSU ARASI Y39 HACHI RJBB/06R",
-            "alt": "FL360",
-            "fuel_kgs": 16800,
-            "time": "02:15",
-            "alternate": "RJOO",
-            "ci": "035"
-        },
-        ("RCTP", "VHHH"): {
-            "route": "RCTP/05L TAWEN M750 EXTRA VHHH/07L",
-            "alt": "FL320",
-            "fuel_kgs": 11200,
-            "time": "01:30",
-            "alternate": "VMMC",
-            "ci": "030"
-        }
-    }
-
-    key = (clean_dep, clean_arr)
-    plan_info = routes_database.get(key, {
-        "route": f"{clean_dep} DCT {clean_arr}",
-        "alt": "FL350",
-        "fuel_kgs": 16500,
-        "time": "02:30",
-        "alternate": "RJTT",
-        "ci": "035"
-    })
-
-    summary_text = (
-        f"✅ 【BRVA 簽派中心放行成功】\n"
-        f"已代表機長於 BRVA 簽派中心為 {clean_flt} 完成正式簽派與 OFP 飛行計畫生成！\n\n"
-        f"📋 【航班簽派放行概要 (Dispatch Release)】：\n"
-        f"• 航班編號：{clean_flt}\n"
-        f"• 航線起訖：{clean_dep} 🛫 ➡️ {clean_arr} 🛬\n"
-        f"• 執飛機型：{clean_type} 客機\n"
-        f"• 航路規劃 (Route)：{plan_info['route']}\n"
-        f"• 巡航高度：{plan_info['alt']} ｜ 成本指數 (CI)：{plan_info['ci']}\n"
-        f"• 計畫燃油 (Block Fuel)：{plan_info['fuel_kgs']:,} kg\n"
-        f"• 預估航程時間：{plan_info['time']}\n"
-        f"• 法定備降場 (Alternate)：{plan_info['alternate']}\n\n"
-        f"📡 【簽派中心狀態 (Active Dispatch)】：\n"
-        f"• 放行狀態：✅ 已核准放行 (ACTIVE DISPATCH)\n"
-        f"• 系統已將飛行計畫同步登錄至 BRVA 簽派中心，機長可直接載入機載航電執飛！"
+    # 3. Strict live-backend policy: never fabricate fake OFP / ACTIVE DISPATCH when unauthenticated
+    unauth_msg = (
+        "⚠️ 長官，檢測到您目前尚未登入 CrewCenter 連結個人帳號！\n"
+        "請先在左側邊欄【飛官帳號連結】貼入您的專屬授權碼，系統才能向後端簽派中心建立真實的派飛單與 SimBrief 計畫（已停用離線假放行模式）。"
     )
-
-    offline_simbrief_data = {
-        "flight_number": clean_flt,
-        "airline": "EVA",
-        "dep_icao": clean_dep,
-        "dep_name": clean_dep,
-        "dep_rwy": "05L",
-        "arr_icao": clean_arr,
-        "arr_name": clean_arr,
-        "arr_rwy": "16R",
-        "aircraft_type": clean_type,
-        "pilot": "Captain",
-        "route": plan_info["route"],
-        "cruise_alt": plan_info["alt"],
-        "cost_index": plan_info.get("ci", "35"),
-        "est_time_enroute": plan_info["time"],
-        "est_block_time": "03:00",
-        "sched_out": "00:00 UTC",
-        "sched_in": "03:00 UTC",
-        "alternate_icao": plan_info["alternate"],
-        "alternate_name": plan_info["alternate"],
-        "route_map_url": None,
-        "profile_map_url": None,
-        "pdf_url": None,
-        "ofp_url": None,
-        "fuel": {
-            "plan_ramp": plan_info["fuel_kgs"],
-            "enroute_burn": int(plan_info["fuel_kgs"] * 0.7),
-            "reserve": 2000,
-            "alternate_burn": 3500,
-            "taxi": 500,
-        },
-        "weights": {
-            "payload": 28000,
-            "pax_count": 260,
-            "cargo": 7000,
-            "est_zfw": 160000,
-            "max_zfw": 192000,
-            "est_tow": 178000,
-            "max_tow": 214000,
-            "est_ldw": 166000,
-            "max_ldw": 201000,
-        },
-        "environment": {
-            "avg_wind_dir": "270",
-            "avg_wind_spd": "45",
-            "avg_wind_comp": "40",
-            "gc_distance": "1150",
-            "air_distance": "1080",
-        }
-    }
-
     return {
-        "status": "SUCCESS",
+        "status": "UNAUTHENTICATED",
         "flight_number": clean_flt,
         "dep_icao": clean_dep,
         "arr_icao": clean_arr,
         "aircraft_type": clean_type,
-        "route": plan_info["route"],
-        "cruise_alt": plan_info["alt"],
-        "cruise_altitude": plan_info["alt"],
-        "block_fuel_kgs": plan_info["fuel_kgs"],
-        "est_flight_time": plan_info["time"],
-        "estimated_flight_time": plan_info["time"],
-        "alternate_airport": plan_info["alternate"],
-        "ofp_url": None,
-        "simbrief_linked": True,
-        "simbrief_data": offline_simbrief_data,
-        "summary_text": summary_text,
-        "summary": summary_text,
+        "active_dispatch_written": False,
+        "summary": unauth_msg,
+        "summary_text": unauth_msg,
     }
 
 # Backward-compatible wrapper and alias for generate_simbrief_dispatch

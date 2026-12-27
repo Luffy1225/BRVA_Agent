@@ -17,7 +17,52 @@ def separator(title: str):
     print(f"✈️  {title}")
     print("=" * 75)
 
-def run_e2e_tests():
+def run_e2e_tests(mock_backend: bool = False):
+    from contextlib import ExitStack
+    from unittest.mock import patch
+    from src.context import UserContext
+
+    def _fake_post(endpoint, json_data=None, user_token=None, timeout=None):
+        if endpoint == "/api/dispatch/simbrief":
+            return {
+                "success": True,
+                "data": {
+                    "general": {
+                        "route": "RCTP/05L CHALI1A TONIK V22 MORUS RJAA/16R",
+                        "initial_altitude": "FL370",
+                        "costindex": "035",
+                    },
+                    "fuel": {"plan_ramp": 18240},
+                    "times": {"est_time_enroute": 9600},
+                },
+            }
+        if endpoint == "/api/dispatch/active":
+            return {"success": True, "id": "mock_active_1"}
+        return None
+
+    with ExitStack() as stack:
+        if mock_backend:
+            from tests.mock_backend import fake_backend_get
+            stack.enter_context(patch("src.client.backend_client.get", side_effect=fake_backend_get))
+            stack.enter_context(patch("src.client.backend_client.post", side_effect=_fake_post))
+            demo_ctx = UserContext(
+                is_authenticated=True,
+                user_id="user_eva_888",
+                callsign="EVA001",
+                username="Captain Chen",
+                rank_name="Senior Captain",
+                points=2500.0,
+                flight_time_hours=480.5,
+                delegation_token="mock_delegation_token",
+                scopes=["dispatch", "profile:read", "store:read", "routes"],
+            )
+        else:
+            demo_ctx = None
+
+        _run_e2e_tests_inner(demo_ctx)
+
+
+def _run_e2e_tests_inner(demo_ctx):
     agent = AeroAgent()
 
     # -------------------------------------------------------------
@@ -26,7 +71,7 @@ def run_e2e_tests():
     separator("測試 1：簽派航線推薦與起降側風分析 (第一輪對話)")
     prompt_1 = "我目前在桃園 (RCTP)，預計開 B78X 飛往成田 (RJAA)，請幫我檢查目的地天氣，推薦合適的班次，並告訴我降落時需要注意的風向風險。"
     print(f"🧑 機長輸入: {prompt_1}\n")
-    resp_1 = agent.run(prompt_1, verbose=True)
+    resp_1 = agent.run(prompt_1, user_context=demo_ctx, verbose=True)
     print(f"\n🤖 Agent 回應:\n{resp_1}")
 
     # 驗證狀態
@@ -41,7 +86,7 @@ def run_e2e_tests():
     separator("測試 2：人機協同授權 (Human-in-the-Loop) -> 自動 SimBrief 簽派")
     prompt_2 = "好的，幫我直接簽派！"
     print(f"🧑 機長輸入: {prompt_2}\n")
-    resp_2 = agent.run(prompt_2, verbose=True)
+    resp_2 = agent.run(prompt_2, user_context=demo_ctx, verbose=True)
     print(f"\n🤖 Agent 回應:\n{resp_2}")
 
     # 驗證狀態已清除
@@ -262,7 +307,12 @@ def run_e2e_tests():
     print(f"\n🤖 Agent 回應:\n{resp_14_2}")
     assert "KIAD" in resp_14_2 and "RCTP" in resp_14_2, "BR3 簽派起訖必須為 KIAD ➔ RCTP"
     assert "RJAA" not in resp_14_2 or "RJAA 🛬" not in resp_14_2, "BR3 絕不可誤簽派為 RJAA"
-    print("✅ [PASS] 14.2 指定航班直接簽派成功，零錯誤 fallback！")
+    if "簽派寫入失敗" in resp_14_2:
+        assert "放行成功" not in resp_14_2, "寫入失敗時不可偽報放行成功"
+        print("✅ [PASS] 14.2 指定航班航線正確，且後端寫入受阻時誠實回報失敗（未偽報放行成功）！")
+    else:
+        assert "放行成功" in resp_14_2 or "ACTIVE DISPATCH" in resp_14_2, "簽派成功應包含放行成功訊息"
+        print("✅ [PASS] 14.2 指定航班直接簽派成功，零錯誤 fallback！")
 
     prompt_14_3 = "推薦本週 ROTW 每週精選雙倍哩程航線"
     print(f"\n🧑 飛官提問: {prompt_14_3}\n")
@@ -282,4 +332,4 @@ def run_e2e_tests():
     separator("🎉 全部 14 大測試情境 100% 通過！ReAct + 22 大專業工具 + 官方規章 RAG + CrewCenter 擴充工具鏈完全正常！")
 
 if __name__ == "__main__":
-    run_e2e_tests()
+    run_e2e_tests(mock_backend="--mock-backend" in sys.argv)

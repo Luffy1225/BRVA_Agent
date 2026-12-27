@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import patch, MagicMock
+from tests.mock_backend import fake_backend_get
 from src.tools.weather_tool import fetch_aviation_weather, parse_runway_heading, WeatherInput, WeatherOutput
 from src.tools.route_tool import query_virtual_routes, RouteQueryInput, RouteItem
 from src.tools.simbrief_tool import generate_simbrief_dispatch, SimbriefInput, SimbriefOutput
@@ -7,6 +8,18 @@ from src.tools.telemetry_tool import analyze_flight_telemetry, TelemetryInput, T
 from src.config import config
 
 class TestAeroAgentTools(unittest.TestCase):
+
+    def setUp(self):
+        self._get_patcher = patch("src.client.backend_client.get", side_effect=fake_backend_get)
+        self._get_patcher.start()
+        self.addCleanup(self._get_patcher.stop)
+
+    def test_weather_offline_returns_error_not_fake_metar(self):
+        with patch("src.client.backend_client.get", return_value=None):
+            res = fetch_aviation_weather("RJAA", "16R")
+        self.assertFalse(res["success"])
+        self.assertEqual(res["status"], "CREWCENTER_OFFLINE")
+        self.assertNotIn("crosswind_kts", res)
 
     def test_runway_heading_parsing(self):
         self.assertEqual(parse_runway_heading("05L"), 50.0)
@@ -96,10 +109,11 @@ class TestAeroAgentTools(unittest.TestCase):
         guest_ofp = generate_simbrief_dispatch("BR184", "RCTP", "RJAA", "B78X", user_context=guest_user)
         self.assertEqual(guest_ofp["status"], "UNAUTHENTICATED")
 
-        # 3. Deterministic Offline Fallback Dispatch (user_context=None for zero-config demo)
-        offline_ofp = generate_simbrief_dispatch("BR184", "RCTP", "RJAA", "B78X", user_context=None)
-        self.assertEqual(offline_ofp["status"], "SUCCESS")
-        self.assertIn("BRVA 簽派中心放行成功", offline_ofp["summary"])
+        # 3. No context -> strictly UNAUTHENTICATED (no fake OFP / ACTIVE DISPATCH)
+        anon_ofp = generate_simbrief_dispatch("BR184", "RCTP", "RJAA", "B78X", user_context=None)
+        self.assertEqual(anon_ofp["status"], "UNAUTHENTICATED")
+        self.assertFalse(anon_ofp.get("active_dispatch_written", False))
+        self.assertNotIn("BRVA 簽派中心放行成功", anon_ofp["summary"])
 
         # 4. SimBrief Unlinked Internal Dispatch (SimBrief 400 + Active Dispatch 200)
         def unlinked_side_effect(url, **kwargs):

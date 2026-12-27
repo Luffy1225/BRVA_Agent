@@ -128,10 +128,28 @@ def query_active_dispatch(
             "summary_text": unauth_msg,
         }
 
-    res = backend_client.get("/api/users/me", user_token=user_context.delegation_token)
+    res = backend_client.get("/api/dispatch/active", user_token=user_context.delegation_token)
 
-    # Handle CrewCenter Connection Offline
-    if not res or not isinstance(res, dict) or not res.get("success"):
+    # Distinguish auth failure (401/403) from server offline
+    if isinstance(res, dict) and res.get("_status_code") in (401, 403):
+        unauth_msg = "⚠️ 長官，目前授權憑證無法存取簽派放行單（HTTP 401/403），請重新連結 CrewCenter 帳號。"
+        return {
+            "status": "UNAUTHENTICATED",
+            "has_active_dispatch": False,
+            "dispatch": None,
+            "summary": unauth_msg,
+            "summary_text": unauth_msg,
+        }
+
+    # Handle CrewCenter Connection Offline / malformed response
+    # Note: brva_backend GET /api/dispatch/active returns {"activeDispatch": ...} without a "success" key.
+    if (
+        not res
+        or not isinstance(res, dict)
+        or (isinstance(res.get("_status_code"), int) and res.get("_status_code") >= 400)
+        or res.get("success") is False
+        or ("activeDispatch" not in res and not (isinstance(res.get("data"), dict) and "activeDispatch" in res["data"]))
+    ):
         offline_msg = "⚠️ 報告長官，目前似乎無法連線到 CrewCenter 伺服器（連線逾時或伺服器維護中），無法確認當前有效簽派放行單狀態，請稍後再次嘗試。"
         return {
             "status": "CREWCENTER_OFFLINE",
@@ -141,8 +159,10 @@ def query_active_dispatch(
             "summary_text": offline_msg
         }
 
-    user_data = res.get("data") or {}
-    active_dispatch = user_data.get("activeDispatch")
+    if "activeDispatch" in res:
+        active_dispatch = res.get("activeDispatch")
+    else:
+        active_dispatch = (res.get("data") or {}).get("activeDispatch")
 
     if not active_dispatch:
         msg = (
@@ -158,28 +178,58 @@ def query_active_dispatch(
             "summary_text": msg
         }
 
-    flt = active_dispatch.get("flightNumber") or "BR???"
-    dep = active_dispatch.get("originICAO") or "RCTP"
-    arr = active_dispatch.get("destinationICAO") or "RJAA"
-    ac = active_dispatch.get("aircraftType") or "B77W"
-    livery = active_dispatch.get("livery") or "EVA Air"
-    remarks = active_dispatch.get("remarks") or "無特別備註"
-    fuel = active_dispatch.get("blockFuel") or active_dispatch.get("fuelKgs") or "按 OFP 計畫"
+    flt = active_dispatch.get("flightNumber") or "未指定"
+    dep = active_dispatch.get("departureICAO") or active_dispatch.get("originICAO") or "未指定"
+    arr = active_dispatch.get("arrivalICAO") or active_dispatch.get("destinationICAO") or "未指定"
+    ac = active_dispatch.get("aircraft") or active_dispatch.get("aircraftType") or "未指定"
+    route_type = active_dispatch.get("routeType") or ""
+    simbrief = active_dispatch.get("simbriefData") if isinstance(active_dispatch.get("simbriefData"), dict) else {}
+    sb_general = simbrief.get("general") if isinstance(simbrief.get("general"), dict) else {}
+    sb_fuel = simbrief.get("fuel") if isinstance(simbrief.get("fuel"), dict) else {}
+    sb_atc = simbrief.get("atc") if isinstance(simbrief.get("atc"), dict) else {}
 
-    text = (
-        f"📋 **長榮虛擬航空 (BRVA) 簽派中心 · 當前有效簽派放行單**\n\n"
-        f"✈️ **航班編號**：`{flt}`\n"
-        f"🛫 **執飛航段**：`{dep} 🛫 ➡️ {arr} 🛬`\n"
-        f"🛩️ **指定機型**：`{ac}` ({livery})\n"
-        f"⛽ **預估油量 (Block Fuel)**：`{fuel}`\n"
-        f"📝 **簽派備註**：{remarks}\n\n"
-        f"👉 您可以隨時在 Infinite Flight 登入連線執行本趟飛行任務，祝您飛行順利！"
-    )
+    plan_ramp = sb_fuel.get("plan_ramp") or sb_fuel.get("block_fuel")
+    if plan_ramp:
+        try:
+            fuel = f"{int(float(plan_ramp)):,} kg"
+        except Exception:
+            fuel = str(plan_ramp)
+    else:
+        fuel = active_dispatch.get("blockFuel") or active_dispatch.get("fuelKgs") or "未附 OFP 油量"
+
+    route_str = sb_general.get("route") or sb_atc.get("route") or ""
+    raw_alt = str(sb_general.get("initial_altitude") or sb_atc.get("initial_alt") or "").strip()
+    if raw_alt.isdigit():
+        cruise_alt = f"FL{int(raw_alt) // 100}" if int(raw_alt) >= 10000 else f"FL{raw_alt}"
+    else:
+        cruise_alt = raw_alt
+
+    lines = [
+        "📋 **長榮虛擬航空 (BRVA) 簽派中心 · 當前有效簽派放行單**\n",
+        f"- **航班編號**：`{flt}`" + (f"（呼號：`{sb_atc.get('callsign')}`）" if sb_atc.get("callsign") else ""),
+        f"- **執飛航段**：`{dep}` → `{arr}`",
+        f"- **指定機型**：`{ac}`" + (f"（{route_type}）" if route_type else ""),
+        f"- **預估油量 (Block Fuel)**：`{fuel}`",
+    ]
+    if cruise_alt:
+        lines.append(f"- **巡航高度**：`{cruise_alt}`")
+    if route_str:
+        lines.append(f"- **航路規劃**：`{route_str}`")
+    lines.append("\n👉 您可以隨時在 Infinite Flight 登入連線執行本趟飛行任務，祝您飛行順利！")
+    text = "\n".join(lines)
+
+    # Normalize aliases while preserving real backend schema keys
+    normalized_dispatch = {
+        **active_dispatch,
+        "originICAO": dep if dep != "未指定" else None,
+        "destinationICAO": arr if arr != "未指定" else None,
+        "aircraftType": ac if ac != "未指定" else None,
+    }
 
     return {
         "status": "SUCCESS",
         "has_active_dispatch": True,
-        "dispatch": active_dispatch,
+        "dispatch": normalized_dispatch,
         "summary": text,
         "summary_text": text
     }

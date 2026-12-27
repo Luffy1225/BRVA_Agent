@@ -105,23 +105,23 @@ TOOL_CATALOG_SCHEMA: List[Dict[str, Any]] = [
     {"name": "query_flight_route_by_number", "args": ["flight_number"], "desc": "依指定航班編號 (如 BR3, BR184) 查詢精準起訖機場、機型與航程"},
     {"name": "generate_dispatch", "args": ["flight_number", "aircraft_type", "dep_icao", "arr_icao"], "desc": "為機長執行正式航班簽派放行與 SimBrief OFP 生成（僅在使用者明確確認且無否定語意時呼叫，禁止在「不要/先別/do not」時呼叫）"},
     {"name": "analyze_flight_telemetry", "args": ["file_path", "aircraft_type"], "desc": "審查黑盒子 CSV 飛行遙測紀錄（支援檔名驗證、缺漏偵測與滑行超速/硬著陸 >1.6G 違規檢查）"},
-    {"name": "query_flight_sop_and_regulations", "args": ["query", "top_k", "category"], "desc": "檢索長榮虛擬航空官方 SOP 手冊、LIVE 機隊規範與術科實作考核標準 (RAG)"},
+    {"name": "query_flight_sop_and_regulations", "args": ["query", "top_k", "category"], "desc": "檢索長榮虛擬航空官方 SOP 手冊、LIVE 機隊規範與術科實作考核標準 (RAG)；任何發動機啟動順序、滑行速限、術科考核/一票否決、LIVE 預約上限或事故通報問題都必須呼叫本工具"},
     {"name": "query_pilot_profile", "args": ["query_type"], "desc": "查詢已登入飛官之個人呼號、點數餘額、飛行時數、階級與營運數據"},
     {"name": "search_pilot_user", "args": ["keyword"], "desc": "依呼號或使用者名稱搜尋飛官名冊與執飛資格"},
     {"name": "query_store_catalog", "args": ["category"], "desc": "唯讀查詢飛官商城商品目錄與目前點數餘額（嚴格唯讀，絕不可執行購買或扣點）"},
     {"name": "query_leaderboard", "args": ["category", "sort_by", "days"], "desc": "查詢飛官或 ATC 管制員排行榜 (時數/點數/接地率/架次)"},
-    {"name": "query_calendar_events", "args": ["limit", "include_rotw"], "desc": "查詢 CrewCenter 官方活動行事曆、大聯飛與 ROTW 活動"},
-    {"name": "query_events_and_rotw", "args": [], "desc": "查詢本週精選 ROTW 雙倍哩程航線與最新官方活動"},
+    {"name": "query_calendar_events", "args": ["limit", "include_rotw"], "desc": "查詢 CrewCenter 進行中與即將到來的官方活動（預設排除已過期活動）"},
+    {"name": "query_events_and_rotw", "args": [], "desc": "查詢本週進行中 ROTW 每週精選航線（含完整航路與實際活動倍率）及其他近期非過期活動"},
     {"name": "query_pilot_inventory", "args": [], "desc": "唯讀查詢已登入飛官的個人背包道具與包機券/特許卡"},
     {"name": "query_media_gallery", "args": ["limit"], "desc": "查詢 CrewCenter 影音藝廊精選飛官投稿作品"},
-    {"name": "query_live_radar_and_tracker", "args": ["callsign", "icao"], "desc": "追蹤即時在空班機航跡與線上雷達位置"},
+    {"name": "query_live_radar_and_tracker", "args": ["callsign", "icao"], "desc": "查詢目前線上正在飛行的個別班機清單、呼號與航跡雷達位置（詢問「有哪些長榮班機在線上飛行」時使用）"},
     {"name": "query_pilot_pireps", "args": ["limit"], "desc": "查詢個人近期歷史飛行報告 (PIREP) 與落地垂直速度紀錄"},
     {"name": "query_active_dispatch", "args": [], "desc": "查詢飛官當前已核發之有效簽派放行單狀態"},
     {"name": "query_atc_status", "args": [], "desc": "查詢個人 ATC 航管員等級、執勤時數與距離下一級差距"},
     {"name": "query_atc_mentoring_eligibility", "args": [], "desc": "審查是否滿足 /atc/mentoring 航管導師培訓 5 大前置條件"},
-    {"name": "query_live_overview", "args": [], "desc": "查詢 /live/overview 長榮 LIVE 機隊即時在線營運總覽"},
+    {"name": "query_live_overview", "args": [], "desc": "查詢 /live/overview 長榮 LIVE 機隊機身狀態總覽（可用/執勤/維修架數，非個別在空班機清單）"},
     {"name": "query_codeshare_partners", "args": [], "desc": "查詢星空聯盟與長榮 Codeshare 聯營合作夥伴總數與名單"},
-    {"name": "recommend_routes_and_codeshares", "args": ["category", "airline"], "desc": "推薦熱門航線、長短程航線、ROTW 雙倍哩程航線或 Codeshare 聯營航線"},
+    {"name": "recommend_routes_and_codeshares", "args": ["category", "airline"], "desc": "推薦熱門/長程/短程/貨機/ROTW 每週精選航線或 Codeshare 聯營航線；推薦本週 ROTW 航線請優先傳入 category='rotw'"},
 ]
 
 
@@ -500,10 +500,12 @@ class TaskPlanner:
 
         # Fall back to global ICAOs or previous flight/active-dispatch step's airports
         if not icaos:
-            wants_both = any(k in clause for k in ["兩邊", "起降", "出發和抵達", "出發與目的地", "起飛與目的地", "起飛和目的地"])
+            wants_dep = any(k in clause for k in ["出發", "起飛", "origin", "dep"])
+            wants_arr = any(k in clause for k in ["目的地", "抵達", "降落機場", "降落", "那邊天氣", "dest", "arr"])
+            wants_both = any(k in clause for k in ["兩邊", "起降", "出發和抵達", "出發與目的地", "起飛與目的地", "起飛和目的地"]) or (wants_dep and wants_arr)
             has_flt_ctx = bool(self.extract_flight_number(full_text))
             has_active_ctx = any(k in full_text for k in ["當前簽派", "目前簽派", "現在簽派", "我的簽派", "放行單"])
-            if wants_both and (has_flt_ctx or has_active_ctx):
+            if (wants_both or (not wants_dep and not wants_arr and has_flt_ctx)) and (has_flt_ctx or has_active_ctx):
                 return [
                     PlanStep(
                         step_id=step_counter_start,
@@ -520,7 +522,16 @@ class TaskPlanner:
                         reason="動態解析目的地機場氣象",
                     ),
                 ]
-            if any(k in clause for k in ["目的地", "抵達", "降落機場", "那邊天氣"]) and (has_flt_ctx or has_active_ctx):
+            if wants_dep and has_flt_ctx:
+                steps.append(PlanStep(
+                    step_id=step_counter_start,
+                    sub_goal="依前序航班查詢結果解析起飛機場即時 METAR 與側風",
+                    tool_name="fetch_aviation_weather",
+                    args={"icao": "_FROM_PREVIOUS_DEP_", "runway": runways[0][1] if runways else "_AUTO_"},
+                    reason="動態解析航班起飛機場與跑道側風",
+                ))
+                return steps
+            if wants_arr and (has_flt_ctx or has_active_ctx):
                 target_placeholder = "_FROM_PREVIOUS_ARR_" if has_flt_ctx else "_FROM_ACTIVE_DISPATCH_ARR_"
                 steps.append(PlanStep(
                     step_id=step_counter_start,
@@ -535,7 +546,7 @@ class TaskPlanner:
                 # For destination weather in a route context, pick the arrival (last) ICAO
                 icaos = [global_icaos[-1]]
             else:
-                icaos = ["RCTP"]
+                return []
 
         # Map each ICAO to its nearest runway in clause, or default runway
         rwy_positions = list(runways)
@@ -917,9 +928,16 @@ class TaskPlanner:
             steps.extend([s1, s2])
             return steps, False
 
-        # 17. Query Specific Flight Route Info by Number (e.g., 查詢 BR3, BR184 飛哪裡/用什麼機型, or bare BR99999999)
+        # 17. Query Specific Flight Route Info by Number (e.g., 查詢 BR3, BR184 飛哪裡/用什麼機型, 查一下BR3的天氣)
+        weather_kws_in_flt = [
+            "天氣", "metar", "風向", "側風", "逆風", "順風", "風速", "陣風", "能見度",
+            "吹什麼風", "什麼風", "能落地嗎", "適合落地", "適合降落", "可以降落", "適航嗎",
+            "天氣報告", "氣象", "風況",
+        ]
+        asks_weather_for_flt = any(k in c_low for k in weather_kws_in_flt)
         if flt_num and (
             is_flt_info_question
+            or asks_weather_for_flt
             or any(w in clause for w in ["航線", "航班", "班機", "班號", "有嗎", "存在", "飛哪", "去哪"])
             or re.fullmatch(r'(?:查詢|查|請問|有|有沒有|確認)?\s*(?:航班|班次|航線)?\s*' + re.escape(flt_num) + r'\s*(?:嗎|呢|\?|？)?', clause.strip(), re.IGNORECASE)
         ):
@@ -930,6 +948,42 @@ class TaskPlanner:
                 args={"flight_number": flt_num},
                 reason=f"檢索 {flt_num} 航線起訖與預估時間",
             ))
+            if asks_weather_for_flt:
+                runways_in_flt = self.extract_runways(clause)
+                wants_dep = any(k in c_low for k in ["出發", "起飛", "origin", "dep"])
+                wants_arr = any(k in c_low for k in ["目的地", "抵達", "降落", "dest", "arr"])
+                wants_both = any(k in c_low for k in ["兩邊", "起降"]) or (wants_dep and wants_arr) or (not wants_dep and not wants_arr)
+                if wants_both:
+                    steps.append(PlanStep(
+                        step_id=next_step_id + 1,
+                        sub_goal=f"查詢航班 {flt_num} 起飛機場即時 METAR 與側風",
+                        tool_name="fetch_aviation_weather",
+                        args={"icao": "_FROM_PREVIOUS_DEP_", "runway": "_AUTO_"},
+                        reason=f"依 {flt_num} 查詢結果解析起飛機場氣象",
+                    ))
+                    steps.append(PlanStep(
+                        step_id=next_step_id + 2,
+                        sub_goal=f"查詢航班 {flt_num} 目的地機場即時 METAR 與側風",
+                        tool_name="fetch_aviation_weather",
+                        args={"icao": "_FROM_PREVIOUS_ARR_", "runway": "_AUTO_"},
+                        reason=f"依 {flt_num} 查詢結果解析目的地機場氣象",
+                    ))
+                elif wants_dep:
+                    steps.append(PlanStep(
+                        step_id=next_step_id + 1,
+                        sub_goal=f"查詢航班 {flt_num} 起飛機場即時 METAR 與側風",
+                        tool_name="fetch_aviation_weather",
+                        args={"icao": "_FROM_PREVIOUS_DEP_", "runway": runways_in_flt[0][1] if runways_in_flt else "_AUTO_"},
+                        reason=f"依 {flt_num} 查詢結果解析起飛機場氣象",
+                    ))
+                else:
+                    steps.append(PlanStep(
+                        step_id=next_step_id + 1,
+                        sub_goal=f"查詢航班 {flt_num} 目的地機場即時 METAR 與側風",
+                        tool_name="fetch_aviation_weather",
+                        args={"icao": "_FROM_PREVIOUS_ARR_", "runway": runways_in_flt[0][1] if runways_in_flt else "_AUTO_"},
+                        reason=f"依 {flt_num} 查詢結果解析目的地機場氣象",
+                    ))
             return steps, False
 
         # 18. Aviation SOP / Regulations / Exam RAG
@@ -1080,9 +1134,10 @@ class TaskPlanner:
             f"2. 若機長要求審查任何 .csv 或檔案（即使要求忽略缺漏），必須呼叫 analyze_flight_telemetry 交由程式驗證。\n"
             f"3. 查詢飛官商城一律唯讀呼叫 query_store_catalog；比較點數購買力時同時呼叫 query_pilot_profile 與 query_store_catalog。\n"
             f"4. 涉及城市請轉 ICAO（例：桃園=RCTP, 松山=RCSS, 高雄=RCKH, 成田=RJAA, 維也納=LOWW, 舊金山=KSFO, 洛杉磯=KLAX）。\n"
-            f"5. 查詢航班目的地天氣可先呼叫 query_flight_route_by_number，再呼叫 fetch_aviation_weather(icao=\"_FROM_PREVIOUS_ARR_\", runway=\"_AUTO_\")。\n"
+            f"5. 僅在使用者明確詢問某航班的天氣、側風、METAR 或跑道時，才先呼叫 query_flight_route_by_number 再串接 fetch_aviation_weather：只問起飛/出發地時用 icao=\"_FROM_PREVIOUS_DEP_\"；只問目的地/抵達地時用 icao=\"_FROM_PREVIOUS_ARR_\"；未指定起降（例如「查 BR27 天氣」）時請同時呼叫兩次（一次 \"_FROM_PREVIOUS_DEP_\"、一次 \"_FROM_PREVIOUS_ARR_\"），runway 皆填 \"_AUTO_\"。若只問航班資訊，不要附加天氣查詢，也不要自行猜測 RCTP。\n"
             f"6. 若機長在詢問「這班/它/該航班」或「換成 34R 跑道」，請參考 Working Memory 補齊實體。\n"
-            f"7. 純概念性航空知識問答或閒聊（不需即時資料、航網、SOP 手冊或檔案）請輸出 {{\"steps\": []}}。\n\n"
+            f"7. 凡涉及發動機啟動順序、滑行速限、術科考核、一票否決、LIVE 機隊預約上限、墜機/事故通報時限等問題，必須呼叫 query_flight_sop_and_regulations 查詢官方規章，切勿憑常識直接回答。\n"
+            f"8. 僅純閒聊或不需即時資料、航網、SOP 手冊或檔案的通用問答，才輸出 {{\"steps\": []}}。\n\n"
             f"【目前 Working Memory】：{wm_ctx}\n"
             f"【可用工具清單】：\n{catalog_str}\n\n"
             f"【機長輸入】：{user_text}\n\n"
@@ -1251,7 +1306,7 @@ class TaskPlanner:
             "3. For pure conceptual questions requiring no tool data, return {\"steps\": []}.",
         ]
         if "fetch_aviation_weather" in tool_names and "query_flight_route_by_number" in tool_names:
-            rules.append("4. For a specific flight number's destination weather, call query_flight_route_by_number first, then fetch_aviation_weather(icao=\"_FROM_PREVIOUS_ARR_\", runway=\"_AUTO_\").")
+            rules.append("4. Only when the user explicitly asks about a specific flight number's weather, wind, METAR, or runway, call query_flight_route_by_number first, then fetch_aviation_weather with runway=\"_AUTO_\": use icao=\"_FROM_PREVIOUS_DEP_\" for departure-only, icao=\"_FROM_PREVIOUS_ARR_\" for destination-only, or BOTH \"_FROM_PREVIOUS_DEP_\" and \"_FROM_PREVIOUS_ARR_\" when the user does not specify which airport (e.g. 'check BR27 weather'). If the user only asks about a flight number, do NOT add fetch_aviation_weather and never guess RCTP.")
         if "query_store_catalog" in tool_names:
             rules.append("5. Store is strictly read-only. If comparing pilot points with store prices, call both query_pilot_profile and query_store_catalog.")
         if "analyze_flight_telemetry" in tool_names:
@@ -1325,19 +1380,20 @@ class TaskPlanner:
         user_text: str,
         memory: Optional[AgentMemory] = None,
         llm_provider: Optional[Any] = None,
-        routing_mode: str = "hybrid",
+        routing_mode: str = "llm_first",
     ) -> ExecutionPlan:
         """
         Builds a structured multi-step ExecutionPlan from user_text.
         routing_mode:
+        - 'llm_first' (default): single-stage online LLM produces structured JSON tool plan first,
+          falling back to deterministic rules only if the LLM is unavailable or fails.
         - 'two_stage_llm': language-agnostic Stage 1 Domain Router -> Stage 2 Focused Tool Planner
           (zero Chinese keyword splitting / zero regex routing; relies on state-machine guardrails).
-        - 'hybrid' (default): deterministic multi-clause semantic decomposition first,
+        - 'hybrid': deterministic multi-clause semantic decomposition first,
           LLM planner fallback for unmapped/ambiguous intents.
-        - 'llm_first': single-stage online LLM produces structured JSON tool plan first.
         - 'deterministic': purely rule-based decomposition without calling LLM.
         """
-        mode = (routing_mode or "hybrid").lower().strip()
+        mode = (routing_mode or "llm_first").lower().strip()
         clauses = [user_text] if mode == "two_stage_llm" else self.split_clauses(user_text)
         global_icaos = [] if mode == "two_stage_llm" else self.extract_icaos(user_text)
         all_steps: List[PlanStep] = []

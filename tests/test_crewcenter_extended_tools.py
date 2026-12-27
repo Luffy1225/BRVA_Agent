@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import patch, MagicMock
+from tests.mock_backend import fake_backend_get
 from src.agent import AeroAgent
 from src.memory import AgentMemory
 from src.context import UserContext
@@ -21,6 +22,9 @@ class TestCrewCenterExtendedTools(unittest.TestCase):
             points=2500,
             delegation_token="valid_delegation_jwt"
         )
+        self._get_patcher = patch("src.client.backend_client.get", side_effect=fake_backend_get)
+        self._get_patcher.start()
+        self.addCleanup(self._get_patcher.stop)
 
     def test_search_pilot_user(self):
         # 1. Search existing callsign
@@ -47,7 +51,8 @@ class TestCrewCenterExtendedTools(unittest.TestCase):
         self.assertTrue(res["progress_percent"] > 0)
         self.assertTrue(res["duty_hours_remaining"] >= 0)
         self.assertTrue(res["operations_remaining"] >= 0)
-        self.assertIn("ATC Status", res["summary"])
+        self.assertIn("長榮航管中心", res["summary"])
+        self.assertIn("晉升達成進度", res["summary"])
 
     def test_query_atc_mentoring_eligibility(self):
         res = query_atc_mentoring_eligibility(user_context=self.auth_user)
@@ -55,7 +60,7 @@ class TestCrewCenterExtendedTools(unittest.TestCase):
         self.assertIn("criteria", res)
         self.assertEqual(len(res["criteria"]), 5) # 5 Verified Criteria
         self.assertIn("/atc/mentoring", res["summary"])
-        self.assertIn("五大審核條件", res["summary"])
+        self.assertIn("5 大考核條件檢驗", res["summary"])
 
     def test_query_live_overview(self):
         res = query_live_overview(user_context=self.auth_user)
@@ -78,12 +83,88 @@ class TestCrewCenterExtendedTools(unittest.TestCase):
         res1 = recommend_routes_and_codeshares(category="codeshare", user_context=self.auth_user)
         self.assertEqual(res1["status"], "SUCCESS")
         self.assertTrue(res1["recommended_count"] >= 1)
-        self.assertIn("Codeshare", res1["summary"])
+        self.assertIn("codeshare", res1["summary"].lower())
 
         # 2. Filter by ANA
         res2 = recommend_routes_and_codeshares(airline="ANA", user_context=self.auth_user)
         self.assertEqual(res2["status"], "SUCCESS")
         self.assertIn("NH", res2["summary"])
+
+    def test_strict_no_fake_fallback_when_backend_offline(self):
+        """When backend is unreachable, live tools MUST honestly report CREWCENTER_OFFLINE (no fake SUCCESS)."""
+        with patch("src.client.backend_client.get", return_value=None):
+            self.assertEqual(search_pilot_user("EVA001", user_context=self.auth_user)["status"], "CREWCENTER_OFFLINE")
+            self.assertEqual(query_atc_status(user_context=self.auth_user)["status"], "CREWCENTER_OFFLINE")
+            self.assertEqual(query_atc_mentoring_eligibility(user_context=self.auth_user)["status"], "CREWCENTER_OFFLINE")
+            self.assertEqual(query_live_overview(user_context=self.auth_user)["status"], "CREWCENTER_OFFLINE")
+            self.assertEqual(query_codeshare_partners(user_context=self.auth_user)["status"], "CREWCENTER_OFFLINE")
+            self.assertEqual(recommend_routes_and_codeshares(category="rotw", user_context=self.auth_user)["status"], "CREWCENTER_OFFLINE")
+            self.assertEqual(recommend_routes_and_codeshares(category="codeshare", user_context=self.auth_user)["status"], "CREWCENTER_OFFLINE")
+
+    def test_mentoring_returns_role_from_prerequisites_without_calling_state(self):
+        """Ensures query_atc_mentoring_eligibility never hits /api/atc/mentoring/state (401 on delegation)."""
+        called_endpoints = []
+        def _spy(endpoint, params=None, user_token=None, timeout=None):
+            called_endpoints.append(endpoint)
+            return fake_backend_get(endpoint, params=params, user_token=user_token, timeout=timeout)
+        with patch("src.client.backend_client.get", side_effect=_spy):
+            res = query_atc_mentoring_eligibility(user_context=self.auth_user)
+        self.assertEqual(res["status"], "SUCCESS")
+        self.assertEqual(res["role"], "visitor")
+        self.assertIn("/api/atc/mentoring/prerequisites", called_endpoints)
+        self.assertNotIn("/api/atc/mentoring/state", called_endpoints)
+
+    def test_codeshare_partners_uses_real_route_count(self):
+        res = query_codeshare_partners(user_context=self.auth_user)
+        self.assertEqual(res["status"], "SUCCESS")
+        nh = next(p for p in res["partners"] if p["code"] == "NH")
+        self.assertEqual(nh["routes_count"], 18)
+
+    def test_recommend_codeshare_uses_airline_id_param_not_airline_name(self):
+        calls = []
+        def _spy(endpoint, params=None, user_token=None, timeout=None):
+            calls.append((endpoint, dict(params or {})))
+            return fake_backend_get(endpoint, params=params, user_token=user_token, timeout=timeout)
+        with patch("src.client.backend_client.get", side_effect=_spy):
+            res = recommend_routes_and_codeshares(category="codeshare", user_context=self.auth_user)
+        self.assertEqual(res["status"], "SUCCESS")
+        route_calls = [p for ep, p in calls if ep == "/api/routes"]
+        self.assertEqual(len(route_calls), 1)
+        self.assertIn("airlineId", route_calls[0])
+        self.assertNotIn("airline", route_calls[0])
+        self.assertNotIn("90", route_calls[0]["airlineId"].split(","))
+
+    def test_recommend_ana_resolves_airline_id_and_returns_nh_routes(self):
+        calls = []
+        def _spy(endpoint, params=None, user_token=None, timeout=None):
+            calls.append((endpoint, dict(params or {})))
+            return fake_backend_get(endpoint, params=params, user_token=user_token, timeout=timeout)
+        with patch("src.client.backend_client.get", side_effect=_spy):
+            res = recommend_routes_and_codeshares(airline="ANA", user_context=self.auth_user)
+        self.assertEqual(res["status"], "SUCCESS")
+        self.assertIn("NH", res["summary"])
+        route_calls = [p for ep, p in calls if ep == "/api/routes"]
+        self.assertEqual(route_calls[0]["airlineId"], "101")
+        self.assertNotIn("airline", route_calls[0])
+
+    def test_recommend_cargo_passes_flown_status_cargo(self):
+        calls = []
+        def _spy(endpoint, params=None, user_token=None, timeout=None):
+            calls.append((endpoint, dict(params or {})))
+            return fake_backend_get(endpoint, params=params, user_token=user_token, timeout=timeout)
+        with patch("src.client.backend_client.get", side_effect=_spy):
+            res = recommend_routes_and_codeshares(category="cargo", user_context=self.auth_user)
+        self.assertEqual(res["status"], "SUCCESS")
+        route_calls = [p for ep, p in calls if ep == "/api/routes"]
+        self.assertEqual(route_calls[0].get("flownStatus"), "cargo")
+        self.assertIn("BR618", res["summary"])
+
+    def test_recommend_unknown_airline_returns_not_found_and_offline_returns_offline(self):
+        res_nf = recommend_routes_and_codeshares(airline="NONEXISTENT_AIRLINE_XYZ", user_context=self.auth_user)
+        self.assertEqual(res_nf["status"], "NOT_FOUND")
+        with patch("src.client.backend_client.get", return_value=None):
+            res_off = recommend_routes_and_codeshares(airline="ANA", user_context=self.auth_user)
+        self.assertEqual(res_off["status"], "CREWCENTER_OFFLINE")
 
     def test_agent_intent_dispatch_search_pilot(self):
         resp, trace = self.agent.run("搜尋飛官 EVA001 的資料與飛行檔案", user_context=self.auth_user, return_trace=True)

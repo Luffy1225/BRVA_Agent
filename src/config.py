@@ -39,6 +39,7 @@ ALLOWED_ENV_KEYS = {
     "MAX_REFLECTION_RETRIES",
     "AGENT_TIMEOUT",
     "ROUTING_MODE",
+    "BACKEND_TIMEOUT_SECONDS",
 }
 
 
@@ -148,8 +149,8 @@ class Config:
     # LLM Provider Configuration ('auto' | 'ollama' | 'gemini' | 'offline')
     LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "auto").lower()
 
-    # Routing Mode ('hybrid' | 'llm_first' | 'deterministic')
-    ROUTING_MODE: str = os.getenv("ROUTING_MODE", "hybrid").lower()
+    # Routing Mode ('llm_first' | 'two_stage_llm' | 'hybrid' | 'deterministic')
+    ROUTING_MODE: str = os.getenv("ROUTING_MODE", "llm_first").lower()
 
     # Ollama Settings (Local or LAN Server, e.g. http://192.168.0.216:11434)
     OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
@@ -164,24 +165,22 @@ class Config:
     BRVA_API_BASE_URL: str = clean_api_url(os.getenv("BRVA_API_BASE_URL") or os.getenv("API_SERVER") or "https://api.eva-virtual.com")
     BRVA_AGENT_API_KEY: str = os.getenv("BRVA_AGENT_API_KEY") or os.getenv("X_AGENT_KEY") or ""
 
-    # Execution & Safety
+    # Execution & Safety (strict live backend; no local CSV or fake fallbacks)
     BACKEND_TIMEOUT_SECONDS: float = float(os.getenv("BACKEND_TIMEOUT_SECONDS", "5.0"))
-    FALLBACK_TO_LOCAL: bool = os.getenv("FALLBACK_TO_LOCAL", "true").lower() in ("true", "1", "yes")
 
     # Official Test Pilot & Credentials (loaded from sercet.txt, .env, or env)
     OFFICIAL_TEST_TOKEN: str = os.getenv("OFFICIAL_TEST_TOKEN") or os.getenv("CREWCENTER_TOKEN") or os.getenv("TEST_PILOT_TOKEN") or os.getenv("PILOT_TOKEN") or ""
     TEST_PILOT_USERNAME: str = os.getenv("TEST_PILOT_USERNAME") or os.getenv("PILOT_USERNAME") or os.getenv("CREWCENTER_USERNAME") or ""
     TEST_PILOT_PASSWORD: str = os.getenv("TEST_PILOT_PASSWORD") or os.getenv("PILOT_PASSWORD") or os.getenv("CREWCENTER_PASSWORD") or ""
 
-    # Local Data Files
-    LOCAL_ROUTES_FILE: Path = DATA_DIR / "local_fallback_routes.csv"
+    # Local Data Files (telemetry samples only)
     SAMPLE_PASS_FILE: Path = DATA_DIR / "sample_flight_pass.csv"
     SAMPLE_FAIL_FILE: Path = DATA_DIR / "sample_flight_fail.csv"
 
     def refresh(self):
         """Reload attributes from environment variables."""
         self.LLM_PROVIDER = os.getenv("LLM_PROVIDER", "auto").lower()
-        self.ROUTING_MODE = os.getenv("ROUTING_MODE", "hybrid").lower()
+        self.ROUTING_MODE = os.getenv("ROUTING_MODE", "llm_first").lower()
         self.OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
         self.OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3")
         self.OLLAMA_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "60.0"))
@@ -193,7 +192,6 @@ class Config:
         self.TEST_PILOT_USERNAME = os.getenv("TEST_PILOT_USERNAME") or os.getenv("PILOT_USERNAME") or os.getenv("CREWCENTER_USERNAME") or ""
         self.TEST_PILOT_PASSWORD = os.getenv("TEST_PILOT_PASSWORD") or os.getenv("PILOT_PASSWORD") or os.getenv("CREWCENTER_PASSWORD") or ""
         self.BACKEND_TIMEOUT_SECONDS = float(os.getenv("BACKEND_TIMEOUT_SECONDS", "5.0"))
-        self.FALLBACK_TO_LOCAL = os.getenv("FALLBACK_TO_LOCAL", "true").lower() in ("true", "1", "yes")
 
 
 config = Config()

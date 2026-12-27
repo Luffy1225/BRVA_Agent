@@ -164,13 +164,13 @@ class SelfReflector:
         raw_m = weather.get("raw_metar", "N/A")
         risk_ass = weather.get("risk_assessment") or weather.get("risk_notes") or "側風適航。"
 
-        header = f"報告機長，為您回報 **{icao}** 即時機場氣象報告 (METAR)：\n\n" if include_greeting else f"**{icao}（跑道 {rwy}）即時氣象簡報**：\n"
+        header = f"報告機長，為您回報 **{icao}** 即時機場氣象報告 (METAR)：\n\n" if include_greeting else f"**{icao}（跑道 {rwy}）即時氣象簡報**：\n\n"
         body = (
-            f"• **METAR 原始電報**：`{raw_m}`\n"
-            f"• **風向與風速**：{w_dir}° / {w_spd} 節\n"
-            f"• **跑道 {rwy} 側風分量**：{cw_kts} 節（{cw_dir}側風）\n"
-            f"• **跑道逆風/順風分量**：{hw_kts} 節（{hw_label}）\n"
-            f"• **適航安全評估**：{risk_ass}"
+            f"- **METAR 原始電報**：`{raw_m}`\n"
+            f"- **風向與風速**：{w_dir}° / {w_spd} 節\n"
+            f"- **跑道 {rwy} 側風分量**：{cw_kts} 節（{cw_dir}側風）\n"
+            f"- **跑道逆風/順風分量**：{hw_kts} 節（{hw_label}）\n"
+            f"- **適航安全評估**：{risk_ass}"
         )
         if include_greeting:
             body += "\n\n長官若需要安排航班簽派，請隨時指示！"
@@ -199,12 +199,12 @@ class SelfReflector:
             return f"目前在 {dep} 🛫 ➡️ {arr} 🛬 航線查無可用定期班次（機型篩選：{ac or '不限'}）。"
         lines = []
         if was_relaxed:
-            lines.append(f"💡 **自我修正提示**：原指定機型在 {dep} ➡️ {arr} 查無班次，已自動放寬機型限制為您找到以下可用航班：")
+            lines.append(f"💡 **自我修正提示**：原指定機型在 {dep} ➡️ {arr} 查無班次，已自動放寬機型限制為您找到以下可用航班：\n")
         else:
-            lines.append(f"**{dep} 🛫 ➡️ {arr} 🛬 可用航網班次**：")
+            lines.append(f"**{dep} 🛫 ➡️ {arr} 🛬 可用航網班次**：\n")
         for r in routes[:5]:
             lines.append(
-                f"• **{r.get('flight_number')}**：{r.get('dep', dep)} ➡️ {r.get('arr', arr)} "
+                f"- **{r.get('flight_number')}**：{r.get('dep', dep)} ➡️ {r.get('arr', arr)} "
                 f"｜ 執飛機型：`{r.get('aircraft')}` ｜ 預估航程：{r.get('flight_time')}"
             )
         return "\n".join(lines)

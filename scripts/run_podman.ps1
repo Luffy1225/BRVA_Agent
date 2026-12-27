@@ -114,11 +114,11 @@ switch ($Mode) {
     }
     "--test" {
         Ensure-Image
-        Write-Host "[TEST 1/3] Full Unit Test Suite (157 tests)..."
+        Write-Host "[TEST 1/3] Offline Unit Test Suite (177 tests; live tests require RUN_LIVE_TESTS=1)..."
         podman run --rm $ImageName python -m unittest discover tests -p "test_*.py"
         if ($LASTEXITCODE -ne 0) { exit 1 }
-        Write-Host "[TEST 2/3] End-to-End Demo Scenarios (14 scenarios)..."
-        podman run --rm $ImageName python scripts/demo_test_suite.py
+        Write-Host "[TEST 2/3] End-to-End Demo Scenarios (14 scenarios, mocked backend)..."
+        podman run --rm $ImageName python scripts/demo_test_suite.py --mock-backend
         if ($LASTEXITCODE -ne 0) { exit 1 }
         Write-Host "[TEST 3/3] Reproducible Before/After Experiment (N=20)..."
         podman run --rm $ImageName python experiments/run_experiment.py
@@ -142,7 +142,8 @@ switch ($Mode) {
         for ($i = 0; $i -lt 20; $i++) {
             Start-Sleep -Seconds 1
             try {
-                $resp = Invoke-WebRequest -Uri "http://localhost:8501/_stcore/health" -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+                # Use 127.0.0.1 to avoid Windows PowerShell 5.1 + Podman WSL2 IPv6 localhost reset
+                $resp = Invoke-WebRequest -Uri "http://127.0.0.1:8501/_stcore/health" -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
                 if ($resp.StatusCode -eq 200) {
                     $ready = $true
                     break
@@ -152,7 +153,7 @@ switch ($Mode) {
             }
         }
         if ($ready) {
-            Write-Host "[OK] BRVA Agent is running at http://localhost:8501" -ForegroundColor Green
+            Write-Host "[OK] BRVA Agent is running at http://127.0.0.1:8501 (or http://localhost:8501)" -ForegroundColor Green
         } else {
             Write-Host "[INFO] Container started. Check logs with: podman logs -f $ContainerName" -ForegroundColor Yellow
         }

@@ -17,14 +17,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy source code, scripts, experiments, evidence, data and tests
+# Copy source code, scripts, experiments, evidence, data, tests and container metadata
 COPY src/ ./src/
 COPY scripts/ ./scripts/
 COPY experiments/ ./experiments/
 COPY evidence/ ./evidence/
 COPY data/ ./data/
 COPY tests/ ./tests/
-COPY .env.example ./.env.example
+COPY Containerfile Dockerfile .containerignore .dockerignore podman-compose.yml README.md .env.example ./
 
 # Security: Non-root user
 RUN useradd -m -u 1000 aero && chown -R aero:aero /app

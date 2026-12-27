@@ -63,6 +63,21 @@ class TestCrewCenterTools(unittest.TestCase):
         self.assertIn("航管", res["summary"])
 
     @patch("src.tools.crewcenter_leaderboard_tool.backend_client.get")
+    def test_leaderboard_accepts_int_days_and_llm_aliases(self, mock_get):
+        mock_get.return_value = {
+            "success": True,
+            "data": [{"callsign": "EVA001", "username": "TopGun", "totalFlightTime": 1200}],
+            "myRank": {"rank": 5, "rankDisplay": "#5", "statValue": 600},
+        }
+        res = query_leaderboard(category="flight_hours", sort_by="hours", days=30, user_context=self.auth_context)
+        self.assertEqual(res["status"], "SUCCESS")
+        self.assertEqual(res["category"], "pilot")
+        self.assertEqual(res["sort_by"], "totalFlightTime")
+        self.assertEqual(res["days"], "30")
+        self.assertIn("20.0 小時", res["summary"])
+        self.assertIn("- 🥇", res["summary"])
+
+    @patch("src.tools.crewcenter_leaderboard_tool.backend_client.get")
     def test_leaderboard_offline_handling(self, mock_get):
         mock_get.return_value = None  # CrewCenter down
         res = query_leaderboard(category="pilot", sort_by="points", days="all", user_context=self.auth_context)
@@ -74,15 +89,18 @@ class TestCrewCenterTools(unittest.TestCase):
     # -------------------------------------------------------------
     @patch("src.tools.crewcenter_calendar_tool.backend_client.get")
     def test_calendar_events_query(self, mock_get):
+        from datetime import datetime, timedelta, timezone
+        start_iso = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat().replace("+00:00", "Z")
+        end_iso = (datetime.now(timezone.utc) + timedelta(days=7, hours=4)).isoformat().replace("+00:00", "Z")
         mock_get.return_value = {
             "success": True,
             "data": [
                 {
                     "id": "ev-1",
-                    "title": "🌸 2026 BRVA 春季成田聯合大聯飛",
+                    "title": "🌸 BRVA 春季成田聯合大聯飛",
                     "description": "長榮虛擬航空全員集結 RCTP 飛往 RJAA",
-                    "startTime": "2026-03-28T12:00:00.000Z",
-                    "endTime": "2026-03-28T16:00:00.000Z",
+                    "startTime": start_iso,
+                    "endTime": end_iso,
                     "authorName": "EVA Operations",
                     "is_joined": True,
                     "metadata": {"isROTW": False}
@@ -93,6 +111,75 @@ class TestCrewCenterTools(unittest.TestCase):
         self.assertEqual(res["status"], "SUCCESS")
         self.assertEqual(res["events_count"], 1)
         self.assertIn("行事曆", res["summary"])
+
+    @patch("src.tools.crewcenter_calendar_tool.backend_client.get")
+    def test_rotw_filters_expired_anniversaries_and_shows_real_multiplier(self, mock_get):
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc)
+        rotw_start = (now - timedelta(days=2)).isoformat().replace("+00:00", "Z")
+        rotw_end = (now + timedelta(days=5)).isoformat().replace("+00:00", "Z")
+        mock_get.return_value = {
+            "success": True,
+            "data": [
+                {
+                    "id": "anniversary-2025",
+                    "title": "EVA BRVA 1st Anniversary",
+                    "startTime": "2025-09-03T00:00:00.000Z",
+                    "endTime": "2025-09-03T23:59:59.999Z",
+                    "metadata": {"type": "anniversary"},
+                },
+                {
+                    "id": "anniversary-2026",
+                    "title": "EVA BRVA 2nd Anniversary",
+                    "startTime": "2026-09-03T00:00:00.000Z",
+                    "endTime": "2026-09-03T23:59:59.999Z",
+                    "metadata": {"type": "anniversary"},
+                },
+                {
+                    "id": "rotw-active",
+                    "title": "ROTW Active Week",
+                    "description": (
+                        "## <:logo1BR:123> EVA AIR\n"
+                        "> BR715 |ZBAA-RCTP| 02:50\n"
+                        "> <:logoairindia:456> AI155 |VIDP-EHAM| 08:00\n"
+                        "> <:logoDiscover:789> 4Y207 |HEGN-EDDF| 04:00\n"
+                        "<@&999>"
+                    ),
+                    "startTime": rotw_start,
+                    "endTime": rotw_end,
+                    "metadata": {"isROTW": True, "currentMultiplier": 1.5},
+                },
+                {
+                    "id": "anniversary-2027",
+                    "title": "EVA BRVA 3rd Anniversary",
+                    "startTime": "2027-09-03T00:00:00.000Z",
+                    "endTime": "2027-09-03T23:59:59.999Z",
+                    "metadata": {"type": "anniversary"},
+                },
+            ],
+        }
+        res = query_events_and_rotw(user_context=self.auth_context)
+        self.assertEqual(res["status"], "SUCCESS")
+        self.assertIn("ROTW Active Week", res["summary"])
+        self.assertIn("1.5x", res["summary"])
+        self.assertIn("BR715", res["summary"])
+        self.assertIn("AI155", res["summary"])
+        self.assertIn("4Y207", res["summary"])
+        self.assertNotIn("1st Anniversary", res["summary"])
+        self.assertNotIn("2nd Anniversary", res["summary"])
+        self.assertNotIn("3rd Anniversary", res["summary"])
+        self.assertNotIn("<:logo1BR:", res["summary"])
+        self.assertNotIn("<@&999>", res["summary"])
+        extracted = [r["flight_number"] for r in res["rotw_routes"]]
+        self.assertIn("BR715", extracted)
+        self.assertIn("AI155", extracted)
+        self.assertIn("4Y207", extracted)
+
+        cal_res = query_calendar_events(limit=5, include_rotw=True, user_context=self.auth_context)
+        self.assertEqual(cal_res["events_count"], 2)  # Active ROTW + future 3rd Anniversary
+        self.assertEqual(cal_res["events"][0]["id"], "rotw-active")
+        self.assertNotIn("1st Anniversary", cal_res["summary"])
+        self.assertNotIn("2nd Anniversary", cal_res["summary"])
 
     @patch("src.tools.crewcenter_calendar_tool.backend_client.get")
     def test_calendar_offline_handling(self, mock_get):
@@ -280,24 +367,34 @@ class TestCrewCenterTools(unittest.TestCase):
 
     @patch("src.tools.crewcenter_pirep_tool.backend_client.get")
     def test_active_dispatch_online(self, mock_get):
+        # Matches real brva_backend GET /api/dispatch/active response (no top-level "success" key)
         mock_get.return_value = {
-            "success": True,
-            "data": {
-                "activeDispatch": {
-                    "flightNumber": "BR184",
-                    "originICAO": "RCTP",
-                    "destinationICAO": "RJAA",
-                    "aircraftType": "B78X",
-                    "livery": "EVA Air 787-10",
-                    "blockFuel": "18,400 kg",
-                    "remarks": "Standard ETOPS Routing"
-                }
+            "activeDispatch": {
+                "id": "disp-1",
+                "flightNumber": "BR184",
+                "departureICAO": "RCTP",
+                "arrivalICAO": "RJAA",
+                "aircraft": "B78X",
+                "routeType": "passenger",
+                "status": "active",
+                "simbriefData": {
+                    "general": {"route": "MOLK1C MOLKA M750", "initial_altitude": "39000"},
+                    "fuel": {"plan_ramp": "20434"},
+                    "atc": {"callsign": "EVA184"},
+                },
             }
         }
         res = query_active_dispatch(user_context=self.auth_context)
+        mock_get.assert_called_once_with("/api/dispatch/active", user_token=self.auth_context.delegation_token)
         self.assertEqual(res["status"], "SUCCESS")
         self.assertTrue(res["has_active_dispatch"])
         self.assertIn("BR184", res["summary"])
+        self.assertIn("RCTP", res["summary"])
+        self.assertIn("RJAA", res["summary"])
+        self.assertIn("20,434 kg", res["summary"])
+        self.assertIn("FL390", res["summary"])
+        self.assertEqual(res["dispatch"]["originICAO"], "RCTP")
+        self.assertEqual(res["dispatch"]["destinationICAO"], "RJAA")
 
     @patch("src.tools.crewcenter_pirep_tool.backend_client.get")
     def test_active_dispatch_offline_handling(self, mock_get):
@@ -341,7 +438,7 @@ class TestCrewCenterTools(unittest.TestCase):
         mock_get.return_value = None  # CrewCenter down
         res = query_pilot_profile(query_type="summary", user_context=self.auth_context)
         self.assertEqual(res["status"], "CREWCENTER_OFFLINE")
-        self.assertIn("目前似乎無法連線到 CrewCenter", res["summary"])
+        self.assertIn("無法連線", res["summary"])
 
     # -------------------------------------------------------------
     # 8. Store Catalog & SimBrief Offline Tests
@@ -351,14 +448,15 @@ class TestCrewCenterTools(unittest.TestCase):
         mock_get.return_value = None  # CrewCenter down
         res = query_store_catalog(user_context=self.auth_context)
         self.assertEqual(res["status"], "CREWCENTER_OFFLINE")
-        self.assertIn("目前似乎無法連線到 CrewCenter", res["summary"])
+        self.assertIn("無法連線", res["summary"])
 
     @patch("src.tools.simbrief_tool.backend_client.post")
     def test_simbrief_dispatch_offline_handling(self, mock_post):
         mock_post.return_value = None  # CrewCenter down
-        res = generate_simbrief_dispatch("BR184", "RCTP", "RJAA", "B78X", user_context=self.auth_context)
+        with patch("src.tools.route_tool.backend_client.get", return_value={"success": True, "data": [{"routeNumber": "BR184", "departureICAO": "RCTP", "arrivalICAO": "RJAA", "aircraft": ["B78X"], "flightTime": "2h 40m"}]}):
+            res = generate_simbrief_dispatch("BR184", "RCTP", "RJAA", "B78X", user_context=self.auth_context)
         self.assertEqual(res["status"], "CREWCENTER_OFFLINE")
-        self.assertIn("目前似乎無法連線到 CrewCenter", res["summary"])
+        self.assertIn("無法連線", res["summary"])
 
 if __name__ == "__main__":
     unittest.main()

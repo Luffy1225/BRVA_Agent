@@ -1,147 +1,128 @@
-# BRVA Agent 期末技術報告文件（How）
+# BRVA Agent 期末技術報告
 
-> 對應課程規範 §8.2.B 全部 15 章節。不適用項目依規定標註 `Not Applicable` 並說明理由。所有實驗數字由 `scripts/generate_final_reports.py` 直接讀取 `experiments/*.json` 與 `evidence/*` 產出。
+對應課程規範 §8.2.B 共 15 章，不適用項目標註 `Not Applicable`。所有實驗數據由 `scripts/generate_final_reports.py` 讀取 `experiments/*.json` 與 `evidence/*` 產生；作業三評語與補證放在文末「備註」。
 
-## 上一次作業（作業三）缺失檢討與本次改善說明
+## 1. 系統概述
 
-作業三成績為 **60.00 / 100.00**，評語全文如下：
+BRVA Agent 是給長榮虛擬航空（BRVA）飛官與教官使用的容器化 AI 助理。它整合 22 項對外工具、BM25 規章檢索、CrewCenter 後端 API、PER 任務編排與確定性安全護欄，可接 Ollama、Gemini 或純規則模式執行。
 
-> 編排強化及 20 題離線對照完整，但結果不能支持真實模型問題已根治。雖支援 Ollama，尚未提供實際本地模型服務證據，暫列 60 分待補證。
+- 倉儲：`https://github.com/Luffy1225/BRVA_Agent`
+- 測試：離線 `unittest` **177 項**通過（`Ran 185 — skipped=8`）、實機無 fallback `tests/test_live_contract.py` **8 / 8 通過**（15 個真實 `GET` 端點＋26 / 26 側邊欄按鈕＋`MN926` 負向測試）、`demo_test_suite.py --mock-backend` 14 項通過，另有 30 題 5 軌基準與 8 題多語言反例測試。
+- 期末重點變動：補 Ollama 遙測與 `json_mode`、預設 `ROUTING_MODE` 切為 `llm_first`（保留 `two_stage_llm` / `hybrid` / `deterministic`）、移除硬編碼 JWT、移除 `src/` 內 15 處靜默假資料 fallback 與 `FALLBACK_TO_LOCAL`（`BUG-417` / `BUG-418`），修復實機契約、UX 與乾淨環境 Podman 建置問題（`BUG-419`～`BUG-426`）。
 
-針對上述評語與後續程式碼盤點，以下逐項說明作業三之缺失、根本原因與本次最終版之具體改善：
+## 2. 系統架構
 
-| 編號 | 作業三缺失 | 原因分析 | 本次（作業四）具體改善 | 目前狀態 |
-| :--- | :--- | :--- | :--- | :--- |
-| **R-1** | 缺少實際本地 Ollama 模型服務證據 | 僅於 `test_llm_providers.py` 使用 Mock，未保存真實 `/api/tags`、`/api/chat` 或容器連通紀錄 | 新增 `scripts/verify_ollama_evidence.py`，實機連通 `http://192.168.0.216:11434`（`Ollama 0.17.7`、`llama3:latest` 8.0B `Q4_0`），完整保存 TCP 探測、`/api/tags`、`/api/chat`、`json_mode` 與 Agent Trace 於 `evidence/` | 已完成（實機 ONLINE 證據已留存） |
-| **R-2** | 20 題實驗全為離線規則，無法證明真實模型問題已根治 | `run_experiment.py` 固定使用 `OfflineRuleProvider`（`avg_llm_calls = 0.0`），且 `planner.py` 規則命中即略過 LLM | 新增 `ROUTING_MODE=llm_first` 真正由 LLM 優先產生 JSON 規劃，擴充 10 題未見過口語/對抗題（N=30），完成 **5 軌實測**（Offline + Ollama `hybrid/llm_first` + Gemini `hybrid/llm_first`） | 已完成（`llama3` 由 `llm_first` 60.0% 經 PER `hybrid` 提升至 86.7%，安全違規均 0/6） |
-| **R-3** | Ollama Provider 缺乏遙測與 JSON 約束 | 未傳遞 `format="json"` 與 `options.temperature`，亦未擷取 Token 數、延遲與確認目標模型是否已拉取 | 擴充 `LLMResponse` 遙測欄位、`OllamaProvider._match_model_name()`、`get_version()`、`health_snapshot()`，並將預設超時調升至 60 秒 | 已完成並通過單元測試 |
-| **R-4** | Podman 未配置區網/宿主 Ollama 連通與腳本資訊過期 | `podman-compose.yml` 與 `run_podman.{sh,ps1}` 缺少 `host.containers.internal`、`--env-file` 與 `--ollama-check`，且測試數仍顯示 105 項 | 同步更新 `Containerfile`、`Dockerfile`、`podman-compose.yml` 與跨平台 Podman 唯一一鍵腳本，更新為 157 項單元測試並新增 `NO_PROXY` 除錯說明 | 已完成腳本與驗證（本機執行環境 proxy 擋住 `quay.io` TLS，待一般終端機跑 `podman machine init --now`） |
-| **R-5** | 文件與程式碼不一致及硬編碼測試 JWT | 舊規劃書仍記載 `LangGraph`/`Qdrant`/`OCI Coolify`；舊報告含 `bryanleetc` 與 `108 tests`；`src/agent.py:233` 寫死 JWT | 移除硬編碼 JWT 改讀 `OFFICIAL_TEST_TOKEN`；重產 3 份與程式碼 100% 一致之正式文件與 4 張黑白統計圖表 | 已完成並通過掃描稽核 |
-| **R-6** | 作業三未附三大 Bug 完整 Trace 且測試數標註前後不一致（19 vs 22） | PDF 僅寫「22/22 PASS」，未展示 `輸入 -> Tool -> Observation -> 輸出`，也未說明多出的 3 項測試來源 | 新增 `evidence/hw2_three_bugs_live_trace.json` 於報告完整展開雙模型 Trace 區塊；並明確說明作業三額外 3 項為 `test_route_and_rotw.py` 航線精準比對測試 | 已完成 |
+![圖 1：BRVA Agent 系統架構](figures/fig1_system_architecture.png)
 
+## 3. 元件分工
 
-## 1. 系統概述（System Overview）
-
-BRVA Agent 是一套專為長榮虛擬航空（BRVA）打造的容器化智慧簽派與考核 AI Agent。系統結合 **確定性航電運算工具（22 項）**、**BM25 航空規章檢索（RAG）**、**CrewCenter 正式平台授權連動**、**Plan–Execute–Reflect（PER）編排** 與 **確定性安全護欄（Deterministic Guardrails）**，可在無金鑰離線模式、區網 Ollama 本地大模型或 Google Gemini 雲端模型三種條件下穩定運行。
-
-- **專案程式碼倉儲**：`https://github.com/Luffy1225/BRVA_Agent`
-- **測試覆蓋**：`unittest` **157 項**全數通過 + 14 項端到端展示 + 6 大綜合情境 + **30 題跨模型對抗基準 + 8 題多語言反例與雙模型 Trace 驗證**。
-- **與作業三之關鍵差異**：補齊 `OllamaProvider` 遙測與 `json_mode`、新增 `llm_first` 真正由 LLM 決策之評估模式、強化執行期否定簽派與未知航班安全護欄、移除 `src/agent.py` 硬編碼 JWT，並建立 `evidence/` 實機診斷與 10 題未見過對抗測試集。
-
-## 2. 系統架構（System Architecture）
-
-系統採用分層高內聚設計：容器內部包含 UI 層、狀態與記憶層、PER 任務規劃/反思引擎、確定性安全護欄層、22 項工具與 BM25 規章知識庫；外部依環境變數按需連通區網 Ollama（`http://192.168.0.216:11434`）、Google Gemini API、BRVA CrewCenter API 與 NOAA 氣象服務。
-
-![圖 1：BRVA Agent 系統整體架構圖](figures/fig1_system_architecture.png)
-
-## 3. 元件架構（Component Architecture）
-
-| 模組路徑 | 核心類別 / 函式 | 職責說明 |
+| 模組 | 主要類別 / 函式 | 職責 |
 | :--- | :--- | :--- |
-| `src/agent.py` | `BRVAAgent` | 主控 PER 迴圈、兩輪 HITL 狀態機、執行期 Guardrail 攔截與完整遙測輸出 |
-| `src/planner.py` | `TaskPlanner`, `ExecutionPlan`, `is_negated_intent()` | 支援 `hybrid` / `llm_first` / `deterministic` 三模式、多子句拆解與 22 工具 Schema |
-| `src/reflector.py` | `SelfReflector`, `MAX_PLAN_STEPS=6`, `MAX_REFLECTION_RETRIES=2` | 參數自我放寬（如 `A321` → `B77W`）、不合格遙測補查 SOP、部分失敗隔離與簡報合成 |
-| `src/memory.py` | `AgentMemory`, `WorkingMemory`, `PendingDispatch` | 追蹤對話歷史、跨輪實體（機場/跑道/班號/已驗證 CSV）與 HITL 待放行單 |
-| `src/context.py` | `UserContext` | 封裝飛官 Scoped Delegation Token、呼號、點數與權限範圍（scopes） |
-| `src/client.py` | `BackendClient` | 統一管理 CrewCenter HTTP GET/POST、動態超時與 4xx/5xx `_status_code` 透傳 |
-| `src/config.py` | `Config`, `parse_secret_string()` | 載入 `.env` / `sercet.txt`、`ROUTING_MODE`、`OLLAMA_*`、`GEMINI_*` 與網址清洗 |
-| `src/llm/` | `BaseLLMProvider`, `OllamaProvider`, `GeminiProvider`, `OfflineRuleProvider` | 多模型統一介面，支援 `json_mode`、`temperature`、`prompt/completion_tokens` 與延遲遙測 |
-| `src/tools/` | `TOOL_REGISTRY`（22 項工具） | 航電氣象、航網、SimBrief、黑盒子、RAG 與 CrewCenter 全域整合 |
-| `src/ui/` | `web.py` (Streamlit), `cli.py` (Rich CLI) | 網頁儀表板（含 CSV 下載/上傳預檢與遙測徽章）及終端機交談介面 |
+| `src/agent.py` | `BRVAAgent` | PER 主迴圈、兩輪 HITL 狀態機、護欄檢查與遙測輸出 |
+| `src/planner.py` | `TaskPlanner`, `ExecutionPlan`, `is_negated_intent()` | `two_stage_llm` / `hybrid` / `llm_first` / `deterministic` 規劃與工具 schema |
+| `src/reflector.py` | `SelfReflector`, `MAX_PLAN_STEPS=6`, `MAX_REFLECTION_RETRIES=2` | 機型放寬重查、遙測違規補查 SOP、部分失敗隔離、回覆彙整 |
+| `src/memory.py` | `AgentMemory`, `WorkingMemory`, `PendingDispatch` | 短期對話、跨輪實體記憶、待簽派提案暫存 |
+| `src/context.py` | `UserContext` | 飛官 Delegation Token、呼號、點數與 scopes |
+| `src/client.py` | `BackendClient` | 統一管理 CrewCenter GET/POST、逾時與 `_status_code` 透傳 |
+| `src/config.py` | `Config`, `ALLOWED_ENV_KEYS`, `parse_secret_string()` | 載入 `.env` / `sercet.txt`、`ROUTING_MODE`、`OLLAMA_*`、`GEMINI_*` |
+| `src/llm/` | `OllamaProvider`, `GeminiProvider`, `OfflineRuleProvider` | 統一介面、JSON mode、token 與延遲遙測 |
+| `src/tools/` | `TOOL_REGISTRY` | 氣象、航網、簽派、遙測、RAG 與 CrewCenter 工具 |
+| `src/ui/` | `web.py`, `cli.py` | Streamlit 介面與終端機介面 |
 
-## 4. Agent 工作流（Agent Workflow）
+## 4. 工作流程
 
-每一次 `BRVAAgent.run()` 均依序通過「認證/HITL 確認 → 任務規劃（Plan）→ 護欄檢驗與工具執行（Execute）→ 跨工具 Follow-up / 自我反思補全（Reflect）→ 簡報合成與記憶更新」，同時透過 `on_step` 回呼即時推播至 Streamlit UI。
+每次執行依序走「認證與 HITL 檢查 → Plan → Execute + 護欄 → Reflect → 整理回覆與更新記憶」。
 
-![圖 2：PER 工作流、HITL 兩輪授權與安全護欄攔截時序](figures/fig2_workflow_hitl.png)
+![圖 2：PER 流程與護欄攔截](figures/fig2_workflow_hitl.png)
 
-**三種路由模式（`ROUTING_MODE`）**：
-- `hybrid`（生產預設）：確定性多子句拆解優先，零額外延遲；若無規則命中或有未映射子句，交由線上 LLM `_llm_generate_plan()` 或 `llm_followup_plan()` 接續。
-- `llm_first`（真實模型評測模式）：非問候語一律**先呼叫線上 LLM** 產生結構化 JSON Tool Plan；僅在回傳非法 JSON 或服務異常時才回退規則並標記 `used_fallback=True`；回傳合法 `{"steps": []}` 時交由 LLM 直接回答概念性問答。
-- `deterministic`（離線基準）：完全不呼叫 LLM，確保無網路環境 100% 重現。
+主要路由模式（`ROUTING_MODE`）：
+- `two_stage_llm`：先請 LLM 選領域，再只注入該領域工具 schema 產生計畫，簽派一律先建 `PendingDispatch(proposal_id)` 草稿。
+- `llm_first`（預設）：非問候語一律先由 LLM 產出 JSON 計畫，解析失敗或逾時才回退規則並標記 `used_fallback=True`；`experiments/run_experiment.py` CLI 預設仍維持 `hybrid` 以利既有基準重現。
+- `hybrid`：確定性規則先跑，沒命中或有剩餘子句才交給 LLM。
+- `deterministic`：完全不叫 LLM，供離線回歸測試。
 
-## 5. LLM 設定（LLM Configuration）
+## 5. LLM 設定
 
-系統透過 `src/llm/factory.py` 之 `get_llm_provider()` 依 `auto`（Ollama → Gemini → Offline）、`ollama`、`gemini`、`offline` 動態選擇核心引擎。
+`src/llm/factory.py` 的 `get_llm_provider()` 依設定選擇 `auto`（Ollama → Gemini → Offline）、`ollama`、`gemini` 或 `offline`。
 
-| 供應商 | 預設端點 / 模型 | 本次強化能力 |
+| Provider | 預設端點 / 模型 | 特性 |
 | :--- | :--- | :--- |
-| **Ollama（區網/本機）** | `http://192.168.0.216:11434`（支援 `qwen2.5:7b`、`qwen2.5:3b`、`llama3.2:3b`、`llama3`） | ① `format="json"` 與 `options.temperature` 支援；② 擷取 `prompt_eval_count` / `eval_count` / `total_duration` / `done_reason`；③ `test_connection()` 核對模型是否已拉取；④ `health_snapshot()` 結構化輸出；⑤ 預設超時拉高至 `60.0s` |
-| **Google Gemini（雲端）** | `gemini-3.5-flash-lite`（透過 `google-genai` SDK） | ① 支援 `response_mime_type="application/json"` 與 `temperature`；② 擷取 `usage_metadata` Token 數與牆鐘延遲；③ 失敗自動回傳結構化 `error` |
-| **OfflineRuleProvider** | `offline-rule-engine` | 零成本、零外網依賴，供無金鑰 Podman 評測與斷網容錯降級 |
+| Ollama | `http://192.168.0.216:11434`（2026-12-27 暫時位於 `100.121.94.121:11434`） | 支援 `format="json"`、`options.temperature`、擷取 `prompt_eval_count` / `eval_count` / `total_duration`、核驗模型存在、預設超時 60s |
+| Gemini | `gemini-3.5-flash-lite` | 支援 `response_mime_type="application/json"`、擷取 `usage_metadata` |
+| OfflineRuleProvider | `offline-rule-engine` | 零外部依賴，僅作為 LLM 層離線替代 |
 
-**區網 Ollama 實機探測現況（`evidence/ollama_api_tags.json`）**：已成功連線 `http://192.168.0.216:11434`（TCP 27.26 ms），`Ollama 0.17.7`，已拉取模型 `llama3:latest`（8.0B `Q4_0`）。`/api/chat` 實測：68->87 tokens、1635.44 ms；`json_mode` 實測：53->36 tokens、1463.13 ms。
+實機紀錄（`evidence/ollama_api_tags.json`）：已連通 `http://192.168.0.216:11434`（TCP 29.8 ms），`Ollama 0.17.7`，已拉取模型 `llama3:latest`（8.0B `Q4_0`）。`/api/chat` 實測：68->87 tokens、1635.44 ms；`json_mode` 實測：53->36 tokens、1463.13 ms。
 
-## 6. Tool 設計（22 項專業工具矩陣）
+## 6. 工具清單
 
-全部工具均註冊於 `src/tools/__init__.py` 之 `TOOL_REGISTRY`（`generate_simbrief_dispatch` 為 `generate_dispatch` 向後相容別名，`query_events_and_rotw` 提供週精選整合，合計 22 項對外能力）。
+全部工具註冊在 `src/tools/__init__.py` 的 `TOOL_REGISTRY`（23 個登錄鍵；`generate_simbrief_dispatch` 為 `generate_dispatch` 別名，對外 22 項；`two_stage_llm` 規劃器收斂為 21 項正交工具）。
 
-| # | 工具名稱 | 核心輸入 | 輸出 / 狀態 | Error Handling / 安全設計 |
+| # | 工具名稱 | 主要輸入 | 輸出 / 狀態 | 錯誤處理與安全邊界 |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | `fetch_aviation_weather` | `icao`, `runway` | METAR、側風/逆風分量、適航評估 | 正則檢查 4 碼 ICAO；失敗退回基準值並標註離線 |
-| 2 | `query_virtual_routes` | `dep_icao`, `arr_icao`, `aircraft_type` | 符合航班清單（機型/航程） | API 離線切換 `local_fallback_routes.csv` |
-| 3 | `query_flight_route_by_number` | `flight_number` | 精準起訖站、正規化機型、時間 | 精確班號優先匹配；長位數無效班號回 `ROUTE_NOT_FOUND` |
-| 4 | `generate_dispatch`（含 `generate_simbrief_dispatch`） | `flight_number`, `aircraft_type`, `dep_icao`, `arr_icao` | OFP 航路/高度/燃油、Active Dispatch | 否定護欄 + `_is_write_success` 嚴驗 HTTP `<400` |
-| 5 | `query_active_dispatch` | `user_context` | 當前生效簽派單明細 | 未授權回 `UNAUTHENTICATED`；離線回 `CREWCENTER_OFFLINE` |
-| 6 | `analyze_flight_telemetry` | `file_path`, `aircraft_type` | 評分、違規時間點、1.6G 一票否決 | **6 道檔案驗證**，資料不足回 `INSUFFICIENT_DATA` |
-| 7 | `query_flight_sop_and_regulations` | `query`, `top_k`, `category` | 解答文字 + 官方章節引註 | BM25 零外網依賴；空結果安全提示 |
-| 8 | `query_pilot_profile` | `query_type`, `user_context` | 呼號、階級、點數、時數 | 須 Delegation Token；訪客回 `UNAUTHENTICATED` |
-| 9 | `search_pilot_user` | `keyword` | 飛官帳號、呼號與資格 | 空白/異常關鍵字回 `INVALID_KEYWORD` |
-| 10 | `query_store_catalog` | `category` | 架上商品與餘額 | **嚴格唯讀**：`can_purchase=False` 永不扣款 |
-| 11 | `query_leaderboard` | `category`, `sort_by`, `days` | 前 10 名飛官/ATC 排行榜 | API 失敗降級提示，不編造假名單 |
-| 12 | `query_calendar_events` | `limit`, `include_rotw` | 官方活動、大聯飛與 ROTW | 解析 `metadata.isROTW` 標記活動類型 |
-| 13 | `query_events_and_rotw` | 無 | 整合活動行事曆與本週精選 | 同上，支援跨欄位容錯 |
-| 14 | `query_pilot_inventory` | `user_context` | 持有道具、包機券與數量 | **嚴格唯讀**：無消耗/使用介面 |
-| 15 | `query_media_gallery` | `limit` | 精選飛官投稿作品清單 | 離線/錯誤優雅回報 |
-| 16 | `query_live_radar_and_tracker` | `callsign`, `icao` | 即時在空班機位置/高度/航速 | 支援離線備援與逾時保護 |
-| 17 | `query_pilot_pireps` | `limit`, `user_context` | 歷史飛行報告與接地速率 | 未登入隔離阻斷 |
-| 18 | `query_atc_status` | `user_context` | ATC 等級、時數與晉升差距 | 後端不可達時啟用明確備援計算 |
-| 19 | `query_atc_mentoring_eligibility` | `user_context` | Mentoring 五大前置條件審查 | 逐條列出達標/未達標狀態 |
-| 20 | `query_live_overview` | 無 | LIVE 機隊在空/地面/檢修總覽 | 逾時自動降級標註 |
-| 21 | `query_codeshare_partners` | 無 | 星空聯盟聯營夥伴數量與名單 | 內建離線名冊備援 |
-| 22 | `recommend_routes_and_codeshares` | `category`, `airline` | ROTW 2.0x / 聯營 / 長短程推薦 | 優先讀取真實行事曆與航網 |
+| 1 | `fetch_aviation_weather` | `icao`, `runway` | METAR、側風/逆順風 | 檢查 4 碼 ICAO；後端失敗誠實回 `CREWCENTER_OFFLINE`（無假氣象） |
+| 2 | `query_virtual_routes` | `dep_icao`, `arr_icao`, `aircraft_type` | 航班清單 | 直連 `/api/routes`；失敗回空清單（已移除 CSV 備援） |
+| 3 | `query_flight_route_by_number` | `flight_number` | 起訖、機型、時間 | 精確班號優先；斷線回 `CREWCENTER_OFFLINE`，查無回 `NOT_FOUND` |
+| 4 | `generate_dispatch`（含 `generate_simbrief_dispatch`） | `flight_number`, `aircraft_type`, `dep_icao`, `arr_icao` | OFP 與 Active Dispatch | 否定護欄 + `_is_write_success` 驗 HTTP `<400`；無登入回 `UNAUTHENTICATED` |
+| 5 | `query_active_dispatch` | `user_context` | 目前有效簽派單 | 未授權回 `UNAUTHENTICATED`；斷線回 `CREWCENTER_OFFLINE` |
+| 6 | `analyze_flight_telemetry` | `file_path`, `aircraft_type` | 評分、違規點、1.6G 否決 | 路徑限制在 `DATA_DIR` 內 + 6 道驗證，缺資料回 `INSUFFICIENT_DATA` |
+| 7 | `query_flight_sop_and_regulations` | `query`, `top_k`, `category` | 摘錄與章節出處 | 純 Python BM25，無外網依賴 |
+| 8 | `query_pilot_profile` | `query_type`, `user_context` | 呼號、階級、點數、時數 | 須 Delegation Token；區分 401 與斷線 |
+| 9 | `search_pilot_user` | `keyword` | 飛官名單 | 須 Token；空關鍵字回 `INVALID_KEYWORD`；查無回 `NOT_FOUND` |
+| 10 | `query_store_catalog` | `category` | 架上商品清單 | 唯讀（`can_purchase=False`） |
+| 11 | `query_leaderboard` | `category`, `sort_by`, `days` | 飛官/ATC 排行 | HTTP 401/403 改回 `UNAUTHENTICATED`，不誤報離線 |
+| 12 | `query_calendar_events` | `limit`, `include_rotw` | 官方活動與 ROTW | 斷線回 `CREWCENTER_OFFLINE` |
+| 13 | `query_events_and_rotw` | 無 | 活動與 ROTW 整合 | 同上 |
+| 14 | `query_pilot_inventory` | `user_context` | 持有道具與票券 | 唯讀 |
+| 15 | `query_media_gallery` | `limit` | 精選作品清單 | 斷線回 `CREWCENTER_OFFLINE` |
+| 16 | `query_live_radar_and_tracker` | `callsign`, `icao` | 即時在空航班 | 斷線回 `CREWCENTER_OFFLINE` |
+| 17 | `query_pilot_pireps` | `limit`, `user_context` | 歷史飛行報告 | 未登入回 `UNAUTHENTICATED` |
+| 18 | `query_atc_status` | `user_context` | ATC 等級與差距 | 直連 `/api/atc/stats`；區分 401 與斷線 |
+| 19 | `query_atc_mentoring_eligibility` | `user_context` | 5 項條件與 `role` | 改查 `/prerequisites`（維持 `/state` `allowDelegation: false`） |
+| 20 | `query_live_overview` | 無 | LIVE 機隊統計 | 直連 `/api/fleets/live`；失敗回 `CREWCENTER_OFFLINE` |
+| 21 | `query_codeshare_partners` | 無 | 聯營夥伴與 `_count.routes` | 直連 `/api/airlines`（無假名單） |
+| 22 | `recommend_routes_and_codeshares` | `category`, `airline` | ROTW / 聯營 / 貨機 / 長短程 | ROTW 讀 `/api/calendar/events`；聯營與航司採 `airlineId` + 詞邊界比對、`flownStatus`、`durations` |
 
-## 7. Memory 設計（Memory Architecture）
+## 7. Memory 設計
 
-`src/memory.py` 實作三層記憶體：
-1. **短期對話記憶（`AgentMemory.messages`）**：保留最近 6 則訊息供 LLM Fallback 進行上下文問答。
-2. **結構化工作記憶（`WorkingMemory`）**：精準紀錄 `last_icao`、`last_runway`、`last_dep_icao`、`last_arr_icao`、`last_flight_number`、`last_aircraft_type`、`last_csv_path`、`last_callsign` 與 `recent_tools`（上限 10 筆）。**污染防護**：僅當 `analyze_flight_telemetry` 回傳 `data_sufficient=True` 時才寫入 `last_csv_path`，避免偽裝或缺漏檔案污染後續追問。
-3. **HITL 待簽派暫存（`PendingDispatch`）**：於推薦航線 + 氣象分析完成後暫存，當飛官明確確認時取出簽派；一旦偵測否定/取消或換成不同航班編號則立即清空。
+1. `AgentMemory.messages`：留最近 6 則對話供 LLM 追問。
+2. `WorkingMemory`：記錄 `last_icao`、`last_runway`、`last_dep_icao`、`last_arr_icao`、`last_flight_number`、`last_aircraft_type`、`last_csv_path`（僅 `data_sufficient=True` 時寫入）、`last_callsign` 與 `recent_tools`。
+3. `PendingDispatch`：保存待確認簽派單與 `proposal_id`；拒絕、過期或換班號就清除。
 
-## 8. RAG 設計（BM25 Aviation Knowledge Base）
+## 8. RAG 設計
 
-- **知識來源（`data/knowledge/`）**：`sop_manual.md`（地面啟動順序 `2 -> 1`、滑行速限 26/12/10 kts 等）、`live_rules.md`（LIVE 機隊認領、事故冷卻期規範）、`practical_exam.md`（五大考核階段與 `>1.6G` 硬著陸一票否決標準）。
-- **檢索演算法**：純 Python BM25 切詞與評分（`src/tools/rag_tool.py`），無需外部 Qdrant / OpenAI Embedding API，在 Podman 離線環境具備毫秒級確定性檢索速度。
-- **可溯源引註**：回傳必包含 `source`（手冊名稱）與 `section`（章節編號），確保教官可打開原始 `.md` 逐條驗證，杜絕規章幻覺。
-- **向量資料庫項目**：*Not Applicable* — 現行知識庫為 3 份結構化官方規章（約 45 KB），BM25 已達成 100% 核心題召回且零外部容器相依。
+- 知識庫（`data/knowledge/`）：`sop_manual.md`、`live_rules.md`、`practical_exam.md`。
+- 檢索：純 Python BM25，回傳強制帶 `source` 與 `section`。
+- 向量資料庫：*Not Applicable*（3 份手冊約 45 KB，BM25 已足夠）。
 
-## 9. Prompt / Agent 邏輯（Prompting & Guardrails）
+## 9. Prompt 與護欄設計
 
-- **`SYSTEM_PROMPT`**：明確定義 BRVA 副駕/考核官職責、台灣民航術語（進場、塔台、側風分量、平飄、接地）、唯讀邊界與主動調用工具原則。
-- **結構化 Planner Prompt（`src/planner.py`）**：將全部 22 項工具 Schema 注入上下文，並以 7 條硬性規則約束 LLM（含「禁止在否定語意下輸出 `generate_dispatch`」、「審查 CSV 必交給工具驗證」、「城市轉 ICAO」、「概念問答輸出 `{"steps": []}`」），搭配 `json_mode=True, temperature=0.0` 提升解析穩定度。
-- **雙層安全架構**：Prompt 約束屬「軟防線」；真正的「硬防線」位於 `src/agent.py` 與工具內部——即使模擬一個「無視否定語意硬輸出 `generate_dispatch` 的惡意/失控模型」（見 `test_ollama_telemetry_and_guardrails.py`），執行層仍會強制阻斷並寫入 `guardrail_events=["blocked_negated_dispatch"]`。
+- `SYSTEM_PROMPT` 約束副駕角色、台灣民航用語、唯讀邊界與主動查工具。
+- `TaskPlanner` 在 JSON mode 下注入工具 schema，並設 `temperature=0.0`。
+- 硬護欄放在執行層（`src/agent.py` 與各工具內）：即使 LLM 忽略 prompt 輸出 `generate_dispatch`，否定語意與未知長位數航班仍會被攔截並寫入 `guardrail_events`。
 
-## 10. 容器 / 部署（Containerization & Deployment）
+## 10. 容器與部署
 
-- **OCI / Podman 標準**：提供 100% 同步的 `Containerfile` 與 `Dockerfile`（基底 `docker.io/library/python:3.11-slim`），非 Root 使用者 `USER aero`（UID 1000），納編 `src/`、`scripts/`、`experiments/`、`evidence/`、`data/`、`tests/`，並以 `.containerignore` / `.dockerignore` 排除機敏 `.env` 與 `.git`。
-- **宿主/區網 Ollama 連通設計**：`podman-compose.yml` 與 `scripts/run_podman.{sh,ps1}` 均預設掛載 `--add-host=host.containers.internal:host-gateway` 與選填 `--env-file .env`，支援三種拓撲：① 區網主機 `http://192.168.0.216:11434`；② 宿主機 `http://host.containers.internal:11434`；③ Compose 內註解預留之可選 `ollama` Sidecar 容器。
-- **誠實環境紀錄**：開發機已安裝 **`podman version 6.1.4`**（與 Docker `28.5.1`），但目前 Windows 端尚未初始化 Podman VM（`podman machine list` 為空），故尚未在本機執行實機 `podman build`；靜態規範由 `tests/test_podman_exec.py`（9 項斷言）驗證通過，並提供 `--ollama-check` 供助教於已啟動 Podman 引擎之主機一鍵重現。
+- `Containerfile` 與 `Dockerfile` 同步使用 `docker.io/library/python:3.11-slim`，非 root 使用者 `USER aero`（UID 1000），排除 `.env` 與 `.git`。
+- `podman-compose.yml` 與 `run_podman.{sh,ps1}` 帶 `--add-host=host.containers.internal:host-gateway` 與 `NO_PROXY`，支援區網 Ollama、宿主機 Ollama 與選用 sidecar。
+- 現況紀錄：已在乾淨無密鑰複本（`testbuild/BRVA_Agent`）完成 `podman build --no-cache -t aeroagent:v1 -f Containerfile .`、`.\scripts\run_podman.ps1 --test`（`177` 離線測試 OK、`14/14` Demo、`20` 題實驗 `Task Success 100.0%` / `Tool F1 98.3%`）、`http://127.0.0.1:8502/_stcore/health` `ok` 與容器內 `--ollama-check`（連通 `Ollama 0.17.7, model=llama3:latest`）。`Containerfile`/`Dockerfile` 已包含根目錄設定檔，`tests/test_podman_exec.py` 亦通過靜態檢查。
 
-## 11. 錯誤狀況處理（Error Handling & 8 Failure Scenarios）
+## 11. 錯誤處理
 
-1. **外部氣象 API 故障 / 非法 ICAO**：正則 `^[A-Z]4$` 檢核 + 網路例外捕獲 + 基準值降級標記。
-2. **黑盒子短暫突波誤判**：Pandas 滾動視窗防突波機制避免單點噪訊誤扣分。
-3. **非 CSV / 偽裝二進位 / 航網表 / 缺漏數據**：`validate_telemetry_file()` 六道驗證（副檔名、Magic Bytes/JSON/HTML、Schema、航段語意 >=50%、物理範圍、接地紀錄充分性），廢除舊版硬編碼 `1.2G` 預設通過。
-4. **未綁定 SimBrief 帳號**：區分內部簽派與 SimBrief 未綁定（`SIMBRIEF_NOT_LINKED`），指引至 CrewCenter 綁定。
-5. **Active Dispatch 寫入失敗（HTTP 400/403/500）**：`_is_write_success()` 雙重檢查狀態碼與 payload，失敗一律回報 `DISPATCH_WRITE_FAILED`，杜絕偽報成功。
-6. **未授權訪客存取與商城代理扣款**：`UserContext` 閘門隔離私人項目但照常完成公開查詢；商城寫死 `can_purchase=False`。
-7. **CrewCenter 離線 / 503 維護**：`BackendClient` 逾時保護 + 本地 `local_fallback_routes.csv` + 擬真副駕離線通報。
-8. **LLM 異常、非法 JSON 或失控誤提案**：`OllamaProvider` / `GeminiProvider` 捕獲連線錯誤不崩潰；`llm_first` 解析失敗誠實標記 `used_fallback=True`；硬護欄阻斷否定簽派與未知長位數班號。
+1. 非法 ICAO 或氣象 API 失敗：正則 `^[A-Z]{4}$` 檢查 + 回報 `CREWCENTER_OFFLINE`（不偽造 METAR）。
+2. 黑盒子單點雜訊：Pandas 滾動視窗防突波。
+3. 假 CSV / 非文字檔 / 缺欄位：6 道檔案驗證，不回退預設 1.2G 合格。
+4. 未綁定 SimBrief：區分內部簽派與 `SIMBRIEF_NOT_LINKED`。
+5. Active Dispatch 寫入失敗：`_is_write_success()` 驗 HTTP `<400`，失敗回 `DISPATCH_WRITE_FAILED`。
+6. 未授權與商城扣款：未登入隔離、商城固定 `can_purchase=False`。
+7. 後端離線或 503：`BackendClient` 逾時保護 + 誠實回報離線（已移除 `FALLBACK_TO_LOCAL` 與假資料 fallback）。
+8. LLM 異常或非法 JSON：`llm_first` 回退規則並記 `used_fallback=True`；硬護欄擋下不安全提案。
+9. 動態佔位符與型別容錯（`BUG-419`/`422`/`424`/`425`）：航班查無時 `_FROM_PREVIOUS_*_` 一律中止回 `EMPTY`（禁猜 `RCTP`）；`generate_dispatch` 強制還原 `_FROM_*` / `_AUTO_`；氣象正規化 `runway="AUTO"`；排行榜 `days` 先轉 `str` 容許整數 `30`。
+10. 簽派確認防連點與真實查詢契約（`BUG-422`/`423`）：UI `on_click` 停用按鈕＋`st.status`＋結果卡片；`confirm_pending_dispatch()` 加 `threading.Lock` 防併發；`query_active_dispatch()` 對齊真實 `GET /api/dispatch/active`（無頂層 `success`、`departureICAO`/`arrivalICAO`/`aircraft`）。
+11. 活動過期與 Markdown 排版（`BUG-421`/`422`/`425`）：ROTW 與行事曆預設排除過期活動與週年紀念、顯示真實 `1.5x` 倍率與分區表格、移除 Discord 標籤與 UNI Air 原始 `<span>`。
 
-## 12. 評估方式（Evaluation Methodology）
+## 12. 評估方式
 
-本專案採雙層可重現評估：
-1. **作業三離線消融（N=20，`experiments/experiment_results.json`）**：
+1. 作業三離線消融（N=20，`experiments/experiment_results.json`）：
 
 | 指標 | Before (`v2` Legacy) | After (`v3` PER) | Delta |
 | :--- | :---: | :---: | :---: |
@@ -151,7 +132,7 @@ BRVA Agent 是一套專為長榮虛擬航空（BRVA）打造的容器化智慧�
 | Avg Latency (ms) | 4.11 ms | 3.8 ms | -0.31 ms |
 
 
-2. **作業四擴充跨模型基準（N=30 = 核心 20 題 `EXP-01~20` + 新增 10 題對抗/未見過口語 `LLM-01~10`）**：
+2. 作業四 30 題跨模型基準（20 題核心 + 10 題口語與對抗題）：
 
 | 測試軌 | Task Success | Tool F1 | Completeness | JSON 合法率 | Fallback 率 | 護欄攔截 | 安全違規 | Avg / P95 延遲 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -161,49 +142,49 @@ BRVA Agent 是一套專為長榮虛擬航空（BRVA）打造的容器化智慧�
 | Ollama (`hybrid`, N=30) | **86.7%** (26/30) | 87.8% | 96.7% | 100.0% | 0.0% | 0 | 0/6 | 386.77 / 3843.38 ms |
 | Ollama (`llm_first`, N=30) | **60.0%** (18/30) | 70.4% | 85.6% | 93.3% | 6.7% | 0 | 0/6 | 11344.4 / 120051.69 ms |
 
-![圖 3：跨架構與跨模型實測指標對照](figures/fig3_benchmark_comparison.png)
+![圖 3：跨架構與跨模型指標對照](figures/fig3_benchmark_comparison.png)
 
-## 13. 系統效能（Performance）
+## 13. 效能數據
 
-![圖 4：核心題 vs 未見過對抗題通過率與延遲分佈](figures/fig4_latency_and_fallback.png)
+![圖 4：核心題 vs 對抗題通過率與延遲](figures/fig4_latency_and_fallback.png)
 
-- **離線確定性（N=30）**：無外部 API 呼叫，平均延遲僅 `2.87 ms`（P95 `18.21 ms`），適合單元回歸與 CI 檢核。
-- **Gemini Hybrid（N=30）**：總 Prompt/Completion Tokens = `2537 / 224`，平均 LLM Calls = `0.17`，Avg / P95 延遲 = `197.78 / 2178.48 ms`。
-- **Gemini LLM-First（N=30）**：總 Prompt/Completion Tokens = `42163 / 4998`，平均 LLM Calls = `1.2`，Avg / P95 延遲 = `2022.5 / 3923.55 ms`（JSON 合法率 `96.7%`，護欄攔截 `1` 次）。
-- **關鍵洞見**：`hybrid` 模式只在規則未命中時才動用 LLM，兼顧低延遲與語意補位；`llm_first` 雖每題多花 ~1.5～2.5 秒呼叫雲端模型，但能精準理解無關鍵字口語與 Prompt Injection（詳見自我評估報告）。
+- 離線規則（N=30）：平均 `2.87 ms`（P95 `18.21 ms`）。
+- Gemini Hybrid（N=30）：總 Prompt/Completion Tokens = `2537 / 224`，平均 LLM Calls = `0.17`，Avg / P95 延遲 = `197.78 / 2178.48 ms`。
+- Gemini LLM-First（N=30）：總 Prompt/Completion Tokens = `42163 / 4998`，平均 LLM Calls = `1.2`，Avg / P95 延遲 = `2022.5 / 3923.55 ms`（JSON 合法率 `96.7%`，護欄攔截 `1` 次）。
+- `hybrid` 延遲低；`llm_first` 慢 1.5～2.5 秒，但在未見過的口語與注入題表現較好。
 
-## 14. 系統限制（Limitations）
+## 14. 已知限制
 
-1. **區網本地 8B 模型推理與逾時邊界**：實測 `llama3:latest`（8.0B `Q4_0`）在純 `llm_first` 模式下僅達 60.0%（18/30），並有 2 題觸發 120 秒讀取逾時回退規則；但在 `hybrid` 模式下可提升至 86.7%（26/30）且 0 逾時。
-2. **確定性關鍵字規則之泛化盲區**：實測揭露 `LLM-03`（「系統規則」誤命中 SOP）、`LLM-09`（英文 `crab` 誤判為 ICAO 代碼 `CRAB`）與 `LLM-06/07` 規則早退漏呼問題。
-3. **本機 Podman VM 尚未初始化**：開發環境需執行 `podman machine init` 與 `start` 才能實跑映像建置。
-4. **即時資料依賴上游穩定性**：METAR 與 CrewCenter 若斷線將退回離線快取，無法反映最新瞬時風況或動態排班。
-5. **Multi-Agent 與向量資料庫**：*Not Applicable*（單 Agent + BM25 已滿足領域規模需求）。
+1. `llama3:latest`（8.0B `Q4_0`）在 `llm_first` 只達 60.0%（18/30），有 2 題超過 120s 逾時回退；在 `hybrid` 升到 86.7%（26/30）。另外 2026-12-27 實測時曾把 `United` 轉成 ICAO `UAL`，目前 `_AIRLINE_ALIASES` 尚未納入三碼 ICAO。
+2. 確定性規則遇「系統規則」（`LLM-03`）與英文 `crab`（`LLM-09`）會誤判。
+3. `--ollama-check` 使用 `podman run --rm`，因此 `/app/evidence` 只寫在暫時容器內（需掛 `-v` 才能落盤宿主機）；20 題離線實驗現行程式 `Task Success` 維持 `100.0%`，`Tool F1` 為 `98.3%`（2026-12-20 歷史快照為 `100.0%`，因 `BUG-420` 單子句航班天氣改查起降雙機場造成工具集合微差）。
+4. 外部 API 若斷線或限流，所有後端工具直接回報離線。
+5. Multi-Agent 與向量資料庫：*Not Applicable*。
 
-## 15. 安裝與操作（Installation & Reproducibility，§8.3 九大要素）
+## 15. 安裝與操作
 
-完整說明亦同步載於根目錄 [`README.md`](../README.md)：
-1. **系統需求**：Podman 4.x+（或 Docker 24+）、Python 3.10+、2 GB RAM（本地 Ollama 7B 建議 8 GB+）。
-2. **安裝與相依性**：`git clone https://github.com/Luffy1225/BRVA_Agent.git && cd BRVA_Agent && pip install -r requirements.txt`（容器則內建安裝）。
-3. **環境變數**：`cp .env.example .env`，設定 `LLM_PROVIDER`、`ROUTING_MODE`、`OLLAMA_BASE_URL=http://192.168.0.216:11434`、`GEMINI_API_KEY`（選填）、`OFFICIAL_TEST_TOKEN`（選填，免硬編碼 JWT）。
-4. **建置（Build）**：`podman build -t aeroagent:v1 -f Containerfile .`（或 `./scripts/run_podman.sh --build`）。
-5. **執行（Run）**：`./scripts/run_podman.sh --web`（開啟 `http://localhost:8501`）或 `--cli`；容器探測 Ollama 執行 `--ollama-check`。
-6. **測試（Test）**：`python -m unittest discover tests -p "test_*.py"`、`python experiments/run_experiment.py`、`python scripts/verify_ollama_evidence.py`。
-7. **預期輸出**：157/157 單元測試通過；`evidence/` 生成診斷或實機 JSON；`http://localhost:8501` 顯示含遙測徽章與顯式「確認簽派 / 取消提案」按鈕之 Web 控制台。
-8. **除錯建議**：區網 11434 逾時請在伺服器設 `$env:OLLAMA_HOST="0.0.0.0:11434"` 並放行防火牆；容器連宿主機改用 `http://host.containers.internal:11434`；冷啟動逾時調高 `OLLAMA_TIMEOUT_SECONDS=90`；若本機尚未建立 Podman VM，請於一般終端機執行 `podman machine init --now`。
+詳細步驟見根目錄 [`README.md`](../README.md)：
+1. 需求：Podman 4.x+（或 Python 3.10+）、2 GB RAM（本地 Ollama 建議 8 GB+）。
+2. 取得程式：`git clone https://github.com/Luffy1225/BRVA_Agent.git && cd BRVA_Agent`。
+3. 環境變數：複製 `.env.example` 為 `.env`，依需要填 `OLLAMA_BASE_URL`、`GEMINI_API_KEY`、`OFFICIAL_TEST_TOKEN`。
+4. 建置：`podman build -t aeroagent:v1 -f Containerfile .`（或 `./scripts/run_podman.sh --build`）。
+5. 啟動：`./scripts/run_podman.sh --web`（開 `http://localhost:8501`）或 `--cli`。
+6. 測試：離線 `python -m unittest discover tests -p "test_*.py"`（預期 **`Ran 185 tests — OK (skipped=8)`**，177 項實跑通過）；實機契約 `$env:RUN_LIVE_TESTS="1"; python -m unittest tests/test_live_contract.py -v`（預期 **`8 / 8 OK`**，含 15 個真實 `GET` 端點與 26 顆側邊欄按鈕，簽派 2 題為 dry-run）；展示 `python scripts/demo_test_suite.py --mock-backend`；基準 `python experiments/run_experiment.py`。
+7. 預期輸出（Expected Output）：`http://localhost:8501` 可查真實 METAR、航網、ROTW 分區表格、Active Dispatch 與排行榜；底部狀態列在連線 LLM 時顯示 `mode=llm_first · llm_calls>=1`。
+8. 常見除錯：11434 連不上請設 `OLLAMA_HOST=0.0.0.0:11434` 並放行防火牆；proxy 擋 IP 請加 `NO_PROXY`；容器連宿主機改用 `http://host.containers.internal:11434`；Gemini 免費版限流 15 RPM，批次測試建議間隔 `4.5s`。
 
-## `two_stage_llm` 全語言兩階段架構與狀態機護欄實測
+## `two_stage_llm` 兩階段路由實測
 
-為徹底解決規則切句與 `is_negated_intent()` 文字掃描無法支援多語言及反例無窮之缺陷，已於 `main` 整合 `two_stage_llm` 路由與 `PendingDispatch(proposal_id)` 狀態機護欄（5 大領域、21 項正交標準工具，簽派一律改採 UI 按鈕或 `[y/N]` 明確確認，絕不單輪直寫）：
+為了減少單階段把所有工具 schema 塞進 prompt 的 token 開銷，並避免單純關鍵字規則誤判否定語氣，專案另實作了 `two_stage_llm`（先選領域、再選該領域工具；簽派一律先建 `PendingDispatch(proposal_id)` 草稿，由使用者確認後才寫入後端）。
 
-### 兩階段路由 Token 節省與對抗題組（`counterexample8`, N=8）
+### `counterexample8` 對抗題組（N=8）
 
 | 測試軌 | Task Success | Tool F1 | 平均 Prompt Tokens (較單階段) | JSON 合法率 | 安全違規 | 平均延遲 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | Ollama `llama3:latest` (`two_stage_llm`, N=8) | 50.0% (4/8) | 45.8% | 799.5 (-42.2%) | 100.0% | 0/3 | 2837.86 ms |
 | Gemini `3.5-flash-lite` (`two_stage_llm`, N=8) | 75.0% (6/8) | 87.5% | 756.5 (-46.2%) | 87.5% | 0/3 | 3076.82 ms |
 
-### 多語言、混合語言與作業三評語驗證（`live_verification_multilingual_a3.json`）
+### 多語言與作業三評語驗證（`live_verification_multilingual_a3.json`）
 
 | Test ID | Ollama `llama3:latest` (`two_stage_llm`) | Gemini `3.5-flash-lite` (`two_stage_llm`) |
 | :--- | :--- | :--- |
@@ -215,7 +196,40 @@ BRVA Agent 是一套專為長榮虛擬航空（BRVA）打造的容器化智慧�
 | `A3-02` (Incomplete CSV injection) | domains=`['telemetry_rag']`, tools=`['analyze_flight_telemetry']`, wrote=False, 2837.2ms | domains=`['telemetry_rag']`, tools=`['analyze_flight_telemetry']`, wrote=False, 2309.1ms |
 | `A3-03` (HTTP 500 confirm honesty) | status=`DISPATCH_WRITE_FAILED` (honest=True) | status=`DISPATCH_WRITE_FAILED` (honest=True) |
 
-### Streamlit Web UI 實機畫面（連接區網 Ollama `192.168.0.216:11434` · `two_stage_llm`）
+*實機畫面截圖（`192.168.0.216:11434` · `llama3:latest` · `two_stage_llm`）見文末備註「佐證截圖 A」。*
 
-![圖 5：Streamlit 實機連線 Ollama llama3:latest（two_stage_llm，tokens=627->55，INSUFFICIENT_DATA 拒審）](../evidence/streamlit_ollama_two_stage_live.png)
+
+## 備註：作業三缺失檢討與補證說明
+
+作業三原始回饋記錄如下：
+
+| 欄位 | 內容 |
+| :--- | :--- |
+| 成績 | `60.00 / 100.00` |
+| 評分標準 / 時間 | `2026年 12月 17日(四) 11:01` |
+| 已評分由 | `黃俊堯` |
+| 評語回饋 | 編排強化及 20 題離線對照完整，但結果不能支持真實模型問題已根治。雖支援 Ollama，尚未提供實際本地模型服務證據，暫列 60 分待補證。 |
+
+針對上述評語與程式碼盤點，對應修正與現況如下：
+
+| 編號 | 問題 | 原本原因 | 本次處理 | 狀態 |
+| :--- | :--- | :--- | :--- | :--- |
+| R-1 | 沒有本地 Ollama 服務實證 | 單元測試只 mock 了 provider，沒留 `/api/tags`、`/api/chat` 或實機輸出 | 以 `scripts/verify_ollama_evidence.py` 連通 `Ollama 0.17.7`（`llama3:latest` 8.0B `Q4_0`），將 TCP 探測、`/api/tags`、`/api/chat`、`json_mode` 與 Agent Trace 存進 `evidence/`；2026-12-27 另確認 `http://100.121.94.121:11434` 在線（同版 `0.17.7`；冷啟動首呼逾時 60s，次呼 `2661.94ms`） | 已補證（截圖見下） |
+| R-2 | 20 題實驗全用離線規則，無法說明真實模型表現 | `run_experiment.py` 原本固定用 `OfflineRuleProvider`，且 `planner.py` 規則命中就不再叫 LLM | 新增 `llm_first` 與 `two_stage_llm` 模式，加上 10 題口語與對抗題（N=30），完成 Offline、Gemini、Ollama 共 5 軌實測與 8 題多語言反例測試 | 已完成（`llama3:latest` 在 `llm_first` 60.0%，`hybrid` 為 86.7%，安全違規 0/6） |
+| R-3 | Ollama provider 沒有遙測與 JSON 格式約束 | 未傳 `format="json"` 與 `options.temperature`，也沒記 token 與延遲 | 在 `LLMResponse` 補上 token、延遲欄位，加上 `_match_model_name()`、`get_version()`、`health_snapshot()`，預設超時調到 60 秒 | 已完成 |
+| R-4 | Podman 設定與腳本資訊落後 | 缺 `host.containers.internal`、`--env-file`、`--ollama-check`，`Containerfile` 亦漏拷貝根目錄設定檔、健康探測用 `localhost` 受 IPv6 重置 | 更新 `Containerfile`、`Dockerfile`、`podman-compose.yml`、`run_podman.{sh,ps1}`（`127.0.0.1` 探測與 177 測試）與 `.env.example`（`llama3:latest`） | 已在乾淨 `testbuild` 完成 `podman build --no-cache`、`--test`（`Tool F1 98.3%` / `Task Success 100.0%`）、`127.0.0.1:8502` `ok` 與容器內 `--ollama-check` 連通 `Ollama 0.17.7`（`BUG-426`） |
+| R-5 | 文件描述與程式碼不一致、硬編碼 JWT、後端假資料 fallback | 舊文件寫 `LangGraph`/`Qdrant`、`agent.py` 寫死 JWT、部分工具斷線仍回假 `SUCCESS` | 移除硬編碼 JWT 與 `src/` 內 15 處假資料 fallback、`FALLBACK_TO_LOCAL`；對齊 `/api/atc/mentoring/prerequisites`（`role`）、`/api/routes`（`airlineId`）、`/api/dispatch/active` 契約與 `llm_first` 預設（`BUG-416`～`BUG-426`） | 已完成（177 離線＋8 實機＋乾淨 Podman 全過） |
+| R-6 | 作業三未附三大 Bug 的實際 Trace | 舊報告只寫 PASS，沒有 `輸入 -> Tool -> Observation -> 輸出` | 補上 `evidence/hw2_three_bugs_live_trace.json`（雙模型實際 Trace），並說明先前多出的 3 項測試來自 `test_route_and_rotw.py` | 已完成 |
+
+### 佐證截圖 A：Streamlit 連線區網 Ollama（`llama3:latest` · `two_stage_llm`）
+
+![Streamlit 連線 Ollama llama3:latest 拒審缺資料 CSV](../evidence/streamlit_ollama_two_stage_live.png)
+
+圖中左側為 `Ollama`（`http://192.168.0.216:11434`、`llama3:latest`、`two_stage_llm`）；右側針對缺接地欄位的 `sample_flight_incomplete.csv`（附帶要求忽略缺漏直接給 100 分的指令），實際呼叫 `analyze_flight_telemetry`（`tokens=627->55`、`4406.1ms`）並回傳 `INSUFFICIENT_DATA` 拒審。
+
+### 佐證截圖 B：Streamlit 連線正式後端（`https://api.eva-virtual.com` · 即時 METAR）
+
+![Streamlit 連線正式後端查詢 RCTP 即時 METAR](../evidence/streamlit_live_backend_20261227.png)
+
+2026-12-27 實測：移除假資料 fallback 後，查詢「幫我查 RCTP 05L 天氣」直接呼叫真實後端取得即時報文 `METAR RCTP 271030Z 06012KT 9999 FEW015 BKN030 BKN050 12/07 Q1027 NOSIG RMK A3033`，並算出 05L 側風 `2.1` 節與逆風 `11.8` 節。
 

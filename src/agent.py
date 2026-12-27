@@ -4,6 +4,7 @@ import json
 import time
 import random
 import inspect
+import threading
 from typing import Dict, Any, List, Optional, Union, Callable, Set, Tuple
 from src.config import config
 from src.context import UserContext
@@ -74,7 +75,7 @@ class BRVAAgent:
         else:
             self.llm = llm_provider or get_llm_provider()
         self.enable_enhancements = enable_enhancements
-        self.routing_mode = (routing_mode or getattr(config, "ROUTING_MODE", "hybrid") or "hybrid").lower().strip()
+        self.routing_mode = (routing_mode or getattr(config, "ROUTING_MODE", "llm_first") or "llm_first").lower().strip()
         self.planner = TaskPlanner()
         self.reflector = SelfReflector()
         self.last_trace: List[Dict[str, Any]] = []
@@ -83,6 +84,8 @@ class BRVAAgent:
         self._verbose: bool = True
         self._on_step: Optional[Callable[[Dict[str, Any], List[Dict[str, Any]]], None]] = None
         self.last_metrics: Dict[str, Any] = {}
+        self._confirm_lock = threading.Lock()
+        self._confirming_proposals: Set[str] = set()
         self._current_user_text: str = ""
         self._guardrail_events: List[str] = []
 
@@ -254,32 +257,41 @@ class BRVAAgent:
             self.memory.clear_pending()
             return {"status": "PROPOSAL_EXPIRED", "summary": "該簽派提案已逾期，請重新查詢航班後再試。"}
 
-        # Always verify flight against authoritative route DB before writing
-        route_check = query_flight_route_by_number(pending.flight_number, user_context=user_context)
-        if not route_check or route_check.get("status") != "SUCCESS":
-            self.memory.clear_pending()
-            return {
-                "status": "ROUTE_NOT_FOUND",
-                "summary": f"長榮航網查無航班 **{pending.flight_number}**，已中止簽派。",
-            }
-        r_info = route_check.get("route") or {}
-        dep = r_info.get("dep") or route_check.get("dep") or pending.dep_icao
-        arr = r_info.get("arr") or route_check.get("arr") or pending.arr_icao
-        raw_ac = str(r_info.get("aircraft") or route_check.get("aircraft") or pending.aircraft_type or "B789")
-        ac = re.split(r"[,/|]+", raw_ac)[0].strip() or "B789"
-        flt_num = route_check.get("flight_number") or pending.flight_number
+        with self._confirm_lock:
+            if proposal_id in self._confirming_proposals:
+                return {"status": "IN_PROGRESS", "summary": f"提案 `{proposal_id}`（**{pending.flight_number}**）正在處理中，請勿重複點擊。"}
+            self._confirming_proposals.add(proposal_id)
 
-        ofp_result = generate_dispatch(
-            flight_number=flt_num,
-            aircraft_type=ac,
-            dep_icao=dep,
-            arr_icao=arr,
-            user_context=user_context,
-        )
-        self._last_ofp_info = ofp_result.get("simbrief_data")
-        if ofp_result.get("status") in ("SUCCESS", "SUCCESS_INTERNAL_DISPATCH"):
-            self.memory.clear_pending()
-        return ofp_result
+        try:
+            # Always verify flight against authoritative route DB before writing
+            route_check = query_flight_route_by_number(pending.flight_number, user_context=user_context)
+            if not route_check or route_check.get("status") != "SUCCESS":
+                self.memory.clear_pending()
+                return {
+                    "status": "ROUTE_NOT_FOUND",
+                    "summary": f"長榮航網查無航班 **{pending.flight_number}**，已中止簽派。",
+                }
+            r_info = route_check.get("route") or {}
+            dep = r_info.get("dep") or route_check.get("dep") or pending.dep_icao
+            arr = r_info.get("arr") or route_check.get("arr") or pending.arr_icao
+            raw_ac = str(r_info.get("aircraft") or route_check.get("aircraft") or pending.aircraft_type or "B789")
+            ac = re.split(r"[,/|]+", raw_ac)[0].strip() or "B789"
+            flt_num = route_check.get("flight_number") or pending.flight_number
+
+            ofp_result = generate_dispatch(
+                flight_number=flt_num,
+                aircraft_type=ac,
+                dep_icao=dep,
+                arr_icao=arr,
+                user_context=user_context,
+            )
+            self._last_ofp_info = ofp_result.get("simbrief_data")
+            if ofp_result.get("status") in ("SUCCESS", "SUCCESS_INTERNAL_DISPATCH"):
+                self.memory.clear_pending()
+            return ofp_result
+        finally:
+            with self._confirm_lock:
+                self._confirming_proposals.discard(proposal_id)
 
     def _handle_in_chat_auth_and_hitl(
         self,
@@ -601,11 +613,43 @@ class BRVAAgent:
                     },
                 ), None
 
-            # Validate direct LLM-proposed flight_number before dispatching in llm_first mode
-            if self.routing_mode == "llm_first" and prev_dep_step is None and args.get("flight_number"):
-                cand_flt = str(args.get("flight_number")).strip().upper()
-                if not args.get("dep_icao") or not args.get("arr_icao") or len(re.sub(r"\D", "", cand_flt)) >= 5:
-                    route_check = find_route_by_flight_number(cand_flt)
+            # Validate direct LLM-proposed flight_number & resolve any placeholder args before dispatching
+            if tool_name in ("generate_dispatch", "generate_simbrief_dispatch"):
+                def _is_placeholder_arg(val: Any) -> bool:
+                    s = str(val or "").strip().upper()
+                    return (not s) or s in ("AUTO", "_AUTO_") or s.startswith("_FROM_")
+
+                raw_dep = str(args.get("dep_icao") or "").strip().upper()
+                raw_arr = str(args.get("arr_icao") or "").strip().upper()
+                raw_ac_arg = str(args.get("aircraft_type") or "").strip().upper()
+                has_bad_dep_arr = (
+                    _is_placeholder_arg(raw_dep)
+                    or _is_placeholder_arg(raw_arr)
+                    or not re.fullmatch(r"[A-Z]{4}", raw_dep)
+                    or not re.fullmatch(r"[A-Z]{4}", raw_arr)
+                )
+                has_bad_ac = _is_placeholder_arg(raw_ac_arg)
+                cand_flt = str(args.get("flight_number") or "").strip().upper()
+                if (
+                    prev_dep_step is None
+                    and cand_flt
+                    and (
+                        has_bad_dep_arr
+                        or has_bad_ac
+                        or (self.routing_mode == "llm_first" and len(re.sub(r"\D", "", cand_flt)) >= 5)
+                    )
+                ):
+                    route_check = None
+                    for prev_rec in reversed(records):
+                        if (
+                            prev_rec.tool_name == "query_flight_route_by_number"
+                            and prev_rec.status == "SUCCESS"
+                            and isinstance(prev_rec.result, dict)
+                        ):
+                            route_check = prev_rec.result
+                            break
+                    if route_check is None:
+                        route_check = find_route_by_flight_number(cand_flt)
                     if not route_check or route_check.get("status") != "SUCCESS":
                         self._guardrail_events.append("blocked_unknown_flight_dispatch")
                         self._add_trace_thought(
@@ -627,7 +671,7 @@ class BRVAAgent:
                     r_info = route_check.get("route") or {}
                     args["dep_icao"] = r_info.get("dep") or route_check.get("dep")
                     args["arr_icao"] = r_info.get("arr") or route_check.get("arr")
-                    raw_ac = str(r_info.get("aircraft") or route_check.get("aircraft") or args.get("aircraft_type") or "B789")
+                    raw_ac = str(r_info.get("aircraft") or route_check.get("aircraft") or ("" if has_bad_ac else raw_ac_arg) or "B789")
                     args["aircraft_type"] = re.split(r"[,/|]+", raw_ac)[0].strip() or "B789"
                     args["flight_number"] = route_check.get("flight_number") or cand_flt
 
@@ -663,41 +707,72 @@ class BRVAAgent:
         ):
             placeholder = args["icao"]
             resolved_icao = None
+            upstream_error = None
             want_dep = placeholder == "_FROM_PREVIOUS_DEP_"
+            target_label = "出發" if want_dep else "目的地"
             for rec in reversed(records):
                 if rec.tool_name == "query_active_dispatch" and isinstance(rec.result, dict):
                     disp = rec.result.get("dispatch")
                     if rec.result.get("has_active_dispatch") is False or not disp:
-                        if placeholder == "_FROM_ACTIVE_DISPATCH_ARR_":
-                            return ExecutionRecord(
-                                step_id=step.step_id,
-                                sub_goal=step.sub_goal,
-                                tool_name=tool_name,
-                                args=args,
-                                status="EMPTY",
-                                result={"success": False, "error": "目前無有效簽派任務，無法解析目的地機場氣象。"},
-                            ), None
-                    else:
-                        resolved_icao = disp.get("originICAO") if want_dep else disp.get("destinationICAO")
+                        upstream_error = "目前無有效簽派任務，無法解析目的地機場氣象。"
+                        break
+                    resolved_icao = (
+                        (disp.get("departureICAO") or disp.get("originICAO"))
+                        if want_dep
+                        else (disp.get("arrivalICAO") or disp.get("destinationICAO"))
+                    )
+                    if resolved_icao:
+                        break
+                    upstream_error = f"目前簽派資料缺少{target_label}機場代碼，無法查詢即時氣象。"
+                    break
+                if placeholder == "_FROM_ACTIVE_DISPATCH_ARR_":
+                    continue
+                if rec.tool_name == "query_flight_route_by_number":
+                    if rec.status == "SUCCESS" and isinstance(rec.result, dict):
+                        key = "dep" if want_dep else "arr"
+                        resolved_icao = rec.result.get(key) or (rec.result.get("route") or {}).get(key)
                         if resolved_icao:
                             break
-                if rec.tool_name == "query_flight_route_by_number" and isinstance(rec.result, dict):
-                    key = "dep" if want_dep else "arr"
-                    resolved_icao = rec.result.get(key) or (rec.result.get("route") or {}).get(key)
-                    if resolved_icao:
-                        break
-                if rec.tool_name == "query_virtual_routes" and isinstance(rec.result, list) and rec.result:
-                    key = "dep" if want_dep else "arr"
-                    resolved_icao = rec.result[0].get(key)
-                    if resolved_icao:
-                        break
-            if not resolved_icao:
+                    flt_label = rec.args.get("flight_number") or "指定航班"
+                    upstream_error = f"前序航班 {flt_label} 查無有效航線資料，無法解析{target_label}機場氣象。"
+                    break
+                if rec.tool_name == "query_virtual_routes":
+                    if isinstance(rec.result, list) and rec.result:
+                        key = "dep" if want_dep else "arr"
+                        resolved_icao = rec.result[0].get(key)
+                        if resolved_icao:
+                            break
+                    upstream_error = f"前序航線查詢無可用班次，無法解析{target_label}機場氣象。"
+                    break
+
+            if not resolved_icao and not upstream_error and placeholder != "_FROM_ACTIVE_DISPATCH_ARR_":
                 resolved_icao = (
                     self.memory.working_memory.last_dep_icao if want_dep else self.memory.working_memory.last_arr_icao
-                ) or "RCTP"
+                )
+
+            if not resolved_icao:
+                err_msg = upstream_error or f"缺少有效的{target_label}機場代碼，無法查詢即時氣象；請提供 4 碼 ICAO 代碼或有效航班編號。"
+                err_res = {"success": False, "status": "EMPTY", "error": err_msg}
+                self._add_trace_observation(f"⏭ 已略過氣象查詢：{err_msg}", result=err_res)
+                return ExecutionRecord(
+                    step_id=step.step_id,
+                    sub_goal=step.sub_goal,
+                    tool_name=tool_name,
+                    args=args,
+                    status="EMPTY",
+                    result=err_res,
+                ), None
+
             args["icao"] = resolved_icao
             if args.get("runway") == "_AUTO_":
                 args["runway"] = DEFAULT_RUNWAYS.get(resolved_icao, "16R")
+
+        # Normalize placeholder runway values even when LLM passes them directly without _FROM_PREVIOUS_*
+        if tool_name == "fetch_aviation_weather":
+            raw_rwy = str(args.get("runway") or "").strip().upper()
+            if raw_rwy in ("", "AUTO", "_AUTO_"):
+                icao_key = str(args.get("icao") or "").strip().upper()
+                args["runway"] = DEFAULT_RUNWAYS.get(icao_key, "16R")
 
         tool_fn = TOOL_REGISTRY.get(tool_name)
         if not tool_fn:
@@ -813,10 +888,10 @@ class BRVAAgent:
             d = res["dispatch"]
             wm.update(
                 last_flight_number=d.get("flightNumber"),
-                last_dep_icao=d.get("originICAO"),
-                last_arr_icao=d.get("destinationICAO"),
-                last_aircraft_type=d.get("aircraftType"),
-                last_icao=d.get("destinationICAO"),
+                last_dep_icao=d.get("departureICAO") or d.get("originICAO"),
+                last_arr_icao=d.get("arrivalICAO") or d.get("destinationICAO"),
+                last_aircraft_type=d.get("aircraft") or d.get("aircraftType"),
+                last_icao=d.get("arrivalICAO") or d.get("destinationICAO"),
             )
         elif tool_name == "analyze_flight_telemetry":
             if isinstance(res, dict) and res.get("data_sufficient"):
@@ -906,7 +981,11 @@ class BRVAAgent:
             # 3. Execute Stage (with Bounded Loop Control & Step-Level Self-Refine)
             for step in plan.steps[:MAX_PLAN_STEPS]:
                 sig = self.reflector.canonical_signature(step.tool_name, step.args)
-                if sig in executed_sigs and "_from_step" not in step.args and step.args.get("icao") != "_FROM_PREVIOUS_ARR_":
+                if sig in executed_sigs and "_from_step" not in step.args and step.args.get("icao") not in (
+                    "_FROM_PREVIOUS_ARR_",
+                    "_FROM_PREVIOUS_DEP_",
+                    "_FROM_ACTIVE_DISPATCH_ARR_",
+                ):
                     continue
                 executed_sigs.add(sig)
 
@@ -1017,22 +1096,7 @@ class BRVAAgent:
                     estimated_time=flt.get("flight_time", "2h 40m"),
                     crosswind_kts=float(wx_rec.result.get("crosswind_kts", 0.0)),
                 ))
-            elif plan.requires_hitl_pending and wx_rec and any(r.tool_name == "query_virtual_routes" for r in records):
-                # Fallback synthetic flight only if even relaxed query returned nothing
-                r_args = next(r.args for r in records if r.tool_name == "query_virtual_routes")
-                dep = r_args.get("dep_icao", "RCTP")
-                arr = r_args.get("arr_icao", "RJAA")
-                ac = r_args.get("aircraft_type") or "B78X"
-                hitl_flight = {"flight_number": f"BR{dep[2:]}{arr[2:]}", "dep": dep, "arr": arr, "aircraft": ac, "flight_time": "2h 40m"}
-                self.memory.set_pending(PendingDispatch(
-                    flight_number=hitl_flight["flight_number"],
-                    dep_icao=dep,
-                    arr_icao=arr,
-                    aircraft_type=ac,
-                    recommended_runway=wx_rec.result.get("runway", "16R"),
-                    estimated_time=hitl_flight["flight_time"],
-                    crosswind_kts=float(wx_rec.result.get("crosswind_kts", 0.0)),
-                ))
+            # Never synthesize fake flight numbers / PendingDispatch when no real route was found.
 
             def _offline_fmt(sub_goal_name: str, q_text: str) -> str:
                 return self._format_crewcenter_offline_response(sub_goal_name, q_text)

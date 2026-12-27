@@ -99,14 +99,6 @@ def _resolve_item_desc(item: Dict[str, Any]) -> str:
     desc = re.sub(r'[\r\n]+', ' ', desc).strip()
     return desc
 
-FALLBACK_STORE_ITEMS = [
-    {"name": "長程航線特許卡 (Long-Haul Charter)", "effectivePrice": 1200, "description": "允許開立跨洋長程自由包機航線"},
-    {"name": "全球自由包機特許卡 (Charter Ticket)", "effectivePrice": 800, "description": "允許執飛全球任意民航機場之不定期包機任務"},
-    {"name": "機隊塗裝兌換券 (Livery Voucher)", "effectivePrice": 500, "description": "可兌換任意指定特殊或紀念彩繪塗裝"},
-    {"name": "週末雙倍積分卡 (Weekend Booster)", "effectivePrice": 600, "description": "啟用後於週末時段飛行獲得 2x 飛行積分"},
-    {"name": "全域廣播大聲公 (Megaphone)", "effectivePrice": 300, "description": "於全航網雷達發布置頂通報廣播"},
-]
-
 class StoreCatalogInput(BaseModel):
     category: Optional[str] = Field(None, description="可選商品類別，如 'all' (全部), 'charter' (包機), 'item' (道具)")
 
@@ -132,20 +124,17 @@ def query_store_catalog(category: Optional[str] = None, user_context: Optional[U
         elif isinstance(backend_res.get("data"), list):
             raw_items = backend_res["data"]
 
-    # Handle CrewCenter Connection Offline
+    # Strict live-backend policy: never substitute hardcoded catalog when backend is unreachable
     if not backend_res or not isinstance(backend_res, dict) or ("items" not in backend_res and "data" not in backend_res and not backend_res.get("success")):
-        if user_context and user_context.user_id == "user_eva_888":
-            raw_items = FALLBACK_STORE_ITEMS
-        else:
-            offline_msg = "⚠️ 報告長官，目前似乎無法連線到 CrewCenter 伺服器（連線逾時或伺服器維護中），無法取得商城架上商品目錄，請稍後再次嘗試。"
-            return {
-                "status": "CREWCENTER_OFFLINE",
-                "items_count": 0,
-                "user_points": user_context.points if (user_context and user_context.is_authenticated) else None,
-                "summary": offline_msg,
-                "summary_text": offline_msg,
-                "can_purchase": False,
-            }
+        offline_msg = "⚠️ 報告長官，目前無法連線到 CrewCenter 商城 API (`/api/store/items`)，無法取得真實商城目錄，請稍後再次嘗試。"
+        return {
+            "status": "CREWCENTER_OFFLINE",
+            "items_count": 0,
+            "user_points": user_context.points if (user_context and user_context.is_authenticated) else None,
+            "summary": offline_msg,
+            "summary_text": offline_msg,
+            "can_purchase": False,
+        }
 
     # Sort props & featured items first to provide useful pilot catalog
     def _item_priority(i):

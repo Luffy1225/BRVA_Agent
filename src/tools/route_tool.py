@@ -1,8 +1,6 @@
 import re
-import csv
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, Field
-from src.config import config
 from src.client import backend_client
 from src.context import UserContext
 
@@ -117,28 +115,31 @@ def _select_best_backend_route(raw_routes: List[Dict[str, Any]], clean_fn: str, 
     return exact_match or prefix_digit_match or numeric_match
 
 
-def find_route_by_flight_number(flight_number: str) -> Optional[Dict[str, Any]]:
-    """
-    Looks up a specific route in EVA Virtual network by flight number.
-    Tries backend API first; falls back to local routes CSV database.
-    Supports flexible number matching (e.g. 'BR3', 'BR03', '3').
-    """
+def _lookup_route_by_flight_number(flight_number: str) -> tuple[Optional[Dict[str, Any]], bool]:
+    """Returns (route_or_none, backend_online)."""
     clean_fn = normalize_flight_number_str(flight_number)
     if not clean_fn:
-        return None
+        return None, True
 
     digits = re.sub(r"\D", "", clean_fn)
     norm_digits = digits.lstrip("0") or digits
     want_prefix_m = re.match(r"^[A-Z]+", clean_fn)
     want_prefix = want_prefix_m.group(0) if want_prefix_m else "BR"
 
-    # 1. Try querying backend routes API
+    # 1. Query backend routes API (strict live backend; no local CSV fallback)
+    backend_online = False
     try:
         backend_res = backend_client.get("/api/routes", params={
             "search": clean_fn,
             "routeNumber": digits if digits else clean_fn,
             "limit": 100,
         })
+        if isinstance(backend_res, dict) and (
+            backend_res.get("success") is True
+            or isinstance(backend_res.get("data"), list)
+            or isinstance(backend_res.get("routes"), list)
+        ):
+            backend_online = True
         raw_routes = []
         if backend_res:
             if isinstance(backend_res.get("data"), list):
@@ -165,63 +166,21 @@ def find_route_by_flight_number(flight_number: str) -> Optional[Dict[str, Any]]:
                 "route_id": r.get("id"),
                 "fleet_id": r.get("fleetId"),
                 "source": "backend_api"
-            }
+            }, backend_online
     except Exception as e:
         print(f"[route_tool] Backend lookup error: {e}")
 
-    # 2. Fallback to Local CSV (two-pass: exact flight number first, then carrier + numeric equivalence)
-    if config.LOCAL_ROUTES_FILE.exists():
-        try:
-            with open(config.LOCAL_ROUTES_FILE, mode="r", encoding="utf-8-sig") as f:
-                reader = csv.DictReader(f)
-                rows = list(reader)
+    return None, backend_online
 
-            best_row = None
-            for row in rows:
-                row_fn = re.sub(r"\s+", "", str(row.get("Flight Number") or row.get("flight_number") or "")).upper()
-                if row_fn == clean_fn:
-                    best_row = row
-                    break
-                row_digits = re.sub(r"\D", "", row_fn)
-                row_norm_digits = row_digits.lstrip("0") or row_digits
-                if digits and row_norm_digits == norm_digits and row_fn.startswith(want_prefix) and best_row is None:
-                    best_row = row
 
-            if best_row is not None:
-                row_fn = (best_row.get("Flight Number") or best_row.get("flight_number") or clean_fn).strip().upper()
-                r_dep = (best_row.get("Dept. Airport(ICAO)") or best_row.get("dep") or "").strip().upper()
-                r_arr = (best_row.get("Arr. Airport(ICAO)") or best_row.get("arr") or "").strip().upper()
-                r_ac = (best_row.get("Aircraft(ICAO)") or best_row.get("aircraft") or "B78X").strip().upper()
-                raw_type = best_row.get("Route Type(passenger/cargo)", "passenger")
-                return {
-                    "flight_number": row_fn,
-                    "dep": r_dep,
-                    "arr": r_arr,
-                    "aircraft": r_ac,
-                    "flight_time": best_row.get("Flight Time(xh xm)") or best_row.get("flight_time", "2h 40m"),
-                    "is_cargo": "cargo" in str(raw_type).lower(),
-                    "route_type": raw_type,
-                    "is_multi_leg": str(best_row.get("Is MultiLeg", "")).lower() == "true",
-                    "source": "local_database"
-                }
-        except Exception as e:
-            print(f"[route_tool] Local CSV read error: {e}")
-
-    # 3. Known signature routes fallback if file missing (only for valid 1~4 digit BR flights)
-    if digits and len(digits) <= 4 and want_prefix == "BR":
-        known_signatures = {
-            "3": {"flight_number": "BR3", "dep": "KIAD", "arr": "RCTP", "aircraft": "B789", "flight_time": "15h 0m", "is_cargo": False, "route_type": "passenger", "is_multi_leg": False, "source": "signature"},
-            "4": {"flight_number": "BR4", "dep": "RCTP", "arr": "KIAD", "aircraft": "B789", "flight_time": "14h 0m", "is_cargo": False, "route_type": "passenger", "is_multi_leg": False, "source": "signature"},
-            "184": {"flight_number": "BR184", "dep": "RCTP", "arr": "RJAA", "aircraft": "B78X", "flight_time": "2h 40m", "is_cargo": False, "route_type": "passenger", "is_multi_leg": False, "source": "signature"},
-            "198": {"flight_number": "BR198", "dep": "RCTP", "arr": "RJAA", "aircraft": "B78X", "flight_time": "2h 45m", "is_cargo": False, "route_type": "passenger", "is_multi_leg": False, "source": "signature"},
-            "12": {"flight_number": "BR12", "dep": "RCTP", "arr": "KLAX", "aircraft": "B77W", "flight_time": "11h 0m", "is_cargo": False, "route_type": "passenger", "is_multi_leg": False, "source": "signature"},
-            "315": {"flight_number": "BR315", "dep": "RCTP", "arr": "YBBN", "aircraft": "B78X", "flight_time": "8h 30m", "is_cargo": False, "route_type": "passenger", "is_multi_leg": False, "source": "signature"},
-            "395": {"flight_number": "BR395", "dep": "RCTP", "arr": "VVTS", "aircraft": "A321", "flight_time": "3h 25m", "is_cargo": False, "route_type": "passenger", "is_multi_leg": False, "source": "signature"},
-        }
-        if norm_digits in known_signatures:
-            return known_signatures[norm_digits]
-
-    return None
+def find_route_by_flight_number(flight_number: str) -> Optional[Dict[str, Any]]:
+    """
+    Looks up a specific route in EVA Virtual network by flight number.
+    Strictly queries the backend API (no local CSV or hardcoded fallback).
+    Supports flexible number matching (e.g. 'BR3', 'BR03', '3').
+    """
+    route, _ = _lookup_route_by_flight_number(flight_number)
+    return route
 
 def query_flight_route_by_number(flight_number: str, user_context: Optional[UserContext] = None) -> Dict[str, Any]:
     """
@@ -229,7 +188,20 @@ def query_flight_route_by_number(flight_number: str, user_context: Optional[User
     Addresses user requests like: '查詢 BR3', 'BR3 飛哪裡', '查航班 BR184'.
     """
     clean_fn = normalize_flight_number_str(flight_number)
-    route = find_route_by_flight_number(clean_fn)
+    route, backend_online = _lookup_route_by_flight_number(clean_fn)
+
+    if not route and not backend_online:
+        offline_msg = (
+            f"⚠️ 報告長官，目前無法連線到 CrewCenter 航網 API (`/api/routes`)，"
+            f"暫時無法查詢航班 `{clean_fn or flight_number}` 的即時航線資料（系統已停用離線 CSV 與假資料備援）。"
+        )
+        return {
+            "status": "CREWCENTER_OFFLINE",
+            "flight_number": clean_fn or flight_number,
+            "route": None,
+            "summary": offline_msg,
+            "summary_text": offline_msg
+        }
 
     if not route:
         msg = (
@@ -323,48 +295,4 @@ def query_virtual_routes(dep_icao: str, arr_icao: str, aircraft_type: Optional[s
             })
         return results
 
-    # 2. Fallback to Local CSV
-    matched = []
-    if config.LOCAL_ROUTES_FILE.exists():
-        try:
-            with open(config.LOCAL_ROUTES_FILE, mode="r", encoding="utf-8-sig") as f:
-                reader = csv.DictReader(f)
-                for row in reader:
-                    r_dep = (row.get("Dept. Airport(ICAO)") or row.get("dep") or "").strip().upper()
-                    r_arr = (row.get("Arr. Airport(ICAO)") or row.get("arr") or "").strip().upper()
-                    r_ac = (row.get("Aircraft(ICAO)") or row.get("aircraft") or "").strip().upper()
-
-                    if r_dep == clean_dep and r_arr == clean_arr:
-                        if not clean_type or clean_type in r_ac or r_ac in clean_type:
-                            raw_type = row.get("Route Type(passenger/cargo)", "passenger")
-                            matched.append({
-                                "flight_number": row.get("Flight Number") or row.get("flight_number"),
-                                "dep": r_dep,
-                                "arr": r_arr,
-                                "aircraft": r_ac,
-                                "flight_time": row.get("Flight Time(xh xm)") or row.get("flight_time", "2h 40m"),
-                                "is_cargo": "cargo" in str(raw_type).lower(),
-                                "route_type": raw_type,
-                            })
-        except Exception as e:
-            print(f"[route_tool] Local CSV read error: {e}")
-
-    # 3. Default fallback sample ONLY if local CSV file is missing on disk (and honor aircraft filter if specified)
-    if not matched and not config.LOCAL_ROUTES_FILE.exists():
-        if clean_dep == "RCTP" and clean_arr == "RJAA":
-            matched = [
-                {"flight_number": "BR184", "dep": "RCTP", "arr": "RJAA", "aircraft": "B78X", "flight_time": "2h 40m", "is_cargo": False, "route_type": "passenger"},
-                {"flight_number": "BR198", "dep": "RCTP", "arr": "RJAA", "aircraft": "B78X", "flight_time": "2h 45m", "is_cargo": False, "route_type": "passenger"}
-            ]
-        elif clean_dep == "RCTP" and clean_arr == "RJBB":
-            matched = [
-                {"flight_number": "BR130", "dep": "RCTP", "arr": "RJBB", "aircraft": "B78X", "flight_time": "2h 00m", "is_cargo": False, "route_type": "passenger"}
-            ]
-        elif clean_dep == "KIAD" and clean_arr == "RCTP":
-            matched = [
-                {"flight_number": "BR3", "dep": "KIAD", "arr": "RCTP", "aircraft": "B789", "flight_time": "15h 0m", "is_cargo": False, "route_type": "passenger"}
-            ]
-        if clean_type and matched:
-            matched = [r for r in matched if clean_type in r["aircraft"] or r["aircraft"] in clean_type]
-
-    return matched
+    return []

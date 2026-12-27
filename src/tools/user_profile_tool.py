@@ -30,42 +30,17 @@ def query_pilot_profile(query_type: str = "summary", user_context: Optional[User
     # Fetch live profile from backend API
     backend_res = backend_client.get("/api/users/me", user_token=user_context.delegation_token)
 
-    # Handle CrewCenter Connection Offline
+    # Handle CrewCenter Connection Offline / Auth Failure (no mock fallback)
+    if isinstance(backend_res, dict) and backend_res.get("_status_code") in (401, 403):
+        unauth_msg = "⚠️ 長官，您的授權碼無效或已過期，無法存取 CrewCenter 個人檔案 (`/api/users/me`)，請重新連結帳號。"
+        return {
+            "status": "UNAUTHENTICATED",
+            "summary": unauth_msg,
+            "summary_text": unauth_msg,
+        }
+
     if not backend_res or not isinstance(backend_res, dict) or not backend_res.get("success"):
-        # If running in mock demo suite with user_eva_888, provide mock demo response
-        if user_context and user_context.user_id == "user_eva_888":
-            callsign = user_context.callsign or "EVA001"
-            rank_name = user_context.rank_name or "Senior Captain"
-            points = user_context.points or 2500.0
-            hours = user_context.flight_time_hours or 480.5
-
-            clean_type = (query_type or "summary").lower().strip()
-            if clean_type in ("points", "point", "點數"):
-                text = f"💰 報告長官，您目前的可用點數餘額為：`{points:,.0f} pts`。"
-            elif clean_type in ("hours", "hour", "time", "時數", "飛行時數"):
-                text = f"⏱️ 報告長官，您的累計總飛行時數為：`{hours:,.1f}` 小時。"
-            elif clean_type in ("rank", "階級", "官階"):
-                text = f"🎖️ 報告長官，您當前的機師階級為：`{rank_name}`。"
-            else:
-                text = (
-                    f"👨‍✈️ **長榮飛官個人資料與營運全覽 · {callsign}**\n\n"
-                    f"• 呼號 (Callsign)：`{callsign}`\n"
-                    f"• 階級 (Rank)：`{rank_name}`\n"
-                    f"• 點數餘額 (Points Balance)：`{points:,.0f} pts`\n"
-                    f"• 累計飛行時數 (Total Hours)：`{hours:,.1f} h`\n"
-                    f"• 駐紮基地樞紐：`TPE Hub (RCTP)`"
-                )
-            return {
-                "status": "SUCCESS",
-                "callsign": callsign,
-                "rank_name": rank_name,
-                "points": points,
-                "flight_time_hours": hours,
-                "summary": text,
-                "summary_text": text
-            }
-
-        offline_msg = "⚠️ 報告長官，目前似乎無法連線到 CrewCenter 伺服器（連線逾時或伺服器維護中），無法取得您的最新個人檔案與營運數據，請稍後再次嘗試。"
+        offline_msg = "⚠️ 報告長官，目前無法連線到 CrewCenter 伺服器 (`/api/users/me`)，無法取得您的最新個人檔案與營運數據，請稍後再次嘗試。"
         return {
             "status": "CREWCENTER_OFFLINE",
             "callsign": user_context.callsign if user_context else "PILOT",
@@ -177,65 +152,39 @@ def search_pilot_user(keyword: str, user_context: Optional[UserContext] = None) 
         }
 
     token = user_context.delegation_token if (user_context and user_context.is_authenticated) else None
+    if not token:
+        unauth_msg = "⚠️ 長官，查詢 CrewCenter 飛官名冊 (`/api/users`) 需要先在側邊欄連結 CrewCenter 帳號。"
+        return {
+            "status": "UNAUTHENTICATED",
+            "summary": unauth_msg,
+            "summary_text": unauth_msg,
+            "users": []
+        }
+
     backend_res = backend_client.get("/api/users", params={"search": clean_kw, "limit": 10}, user_token=token)
 
-    users_list = []
-    if backend_res and isinstance(backend_res, dict) and backend_res.get("success"):
-        data_block = backend_res.get("data") or {}
-        users_list = data_block.get("users") or []
+    if isinstance(backend_res, dict) and backend_res.get("_status_code") in (401, 403):
+        unauth_msg = "⚠️ 長官，您的授權碼無效或權限不足，無法存取 CrewCenter 飛官名冊 (`/api/users`)。"
+        return {
+            "status": "UNAUTHENTICATED",
+            "summary": unauth_msg,
+            "summary_text": unauth_msg,
+            "users": []
+        }
 
-    # Handle offline fallback or mock test users
-    if not users_list:
-        upper_kw = clean_kw.upper()
-        if "EVA001" in upper_kw or "001" in upper_kw:
-            users_list = [{
-                "id": "1",
-                "callsign": "EVA001",
-                "username": "EVA Senior Captain",
-                "ifcName": "EVA001_Official",
-                "rank": {"name": "Senior Captain", "level": 6},
-                "atcRank": {"name": "認證航管員", "level": 2},
-                "flightTime": 28830, # 480.5h
-                "points": 2500,
-                "approvedPireps": 128,
-                "status": "active"
-            }]
-        elif "495" in upper_kw or "EVA495BR" in upper_kw:
-            users_list = [{
-                "id": "510672556454576139",
-                "callsign": "EVA495BR",
-                "username": "EVA Pilot 495",
-                "ifcName": "EVA495BR",
-                "rank": {"name": "Captain", "level": 5},
-                "atcRank": {"name": "認證航管員", "level": 2},
-                "flightTime": 15420, # 257.0h
-                "points": 1850,
-                "approvedPireps": 64,
-                "status": "active"
-            }]
-        elif "TEST" in upper_kw or "AGENTIC" in upper_kw:
-            users_list = [{
-                "id": "8888179536086876410",
-                "callsign": "EVA-TEST",
-                "username": "AgenticTesting",
-                "ifcName": "AgenticTesting",
-                "rank": {"name": "First Officer", "level": 3},
-                "atcRank": {"name": "見習航管員", "level": 1},
-                "flightTime": 3600, # 60h
-                "points": 950,
-                "approvedPireps": 18,
-                "status": "active"
-            }]
+    if not backend_res or not isinstance(backend_res, dict) or not backend_res.get("success"):
+        offline_msg = f"⚠️ 目前無法連線至 CrewCenter 飛官名冊 API (`/api/users`)，暫時無法搜尋飛官 '{clean_kw}'（系統不會回傳假名冊）。"
+        return {
+            "status": "CREWCENTER_OFFLINE",
+            "summary": offline_msg,
+            "summary_text": offline_msg,
+            "users": []
+        }
+
+    data_block = backend_res.get("data") or {}
+    users_list = data_block.get("users") or []
 
     if not users_list:
-        if backend_res is None:
-            offline_msg = f"⚠️ 目前無法連線至 CrewCenter 伺服器，暫時無法搜尋飛官 '{clean_kw}'。"
-            return {
-                "status": "CREWCENTER_OFFLINE",
-                "summary": offline_msg,
-                "summary_text": offline_msg,
-                "users": []
-            }
         not_found_msg = f"🔍 在 CrewCenter 機隊名冊中查無符合關鍵字 `{clean_kw}` 的飛官或呼號。請確認呼號拼寫（如 EVA001、EVA495BR）後再試！"
         return {
             "status": "NOT_FOUND",

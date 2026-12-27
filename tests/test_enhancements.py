@@ -1,5 +1,6 @@
 import unittest
 from unittest.mock import patch, MagicMock
+from tests.mock_backend import fake_backend_get
 from src.agent import BRVAAgent
 from src.memory import AgentMemory, WorkingMemory
 from src.context import UserContext
@@ -26,6 +27,9 @@ class TestAssignment3Enhancements(unittest.TestCase):
             scopes=["dispatch", "profile:read", "store:read", "routes"],
         )
         self.guest_user = UserContext(is_authenticated=False)
+        self._get_patcher = patch("src.client.backend_client.get", side_effect=fake_backend_get)
+        self._get_patcher.start()
+        self.addCleanup(self._get_patcher.stop)
 
     def test_compound_multi_tool_planning_and_execution(self):
         """Compound request (Weather + SOP + Route) must execute all 3 sub-tasks without early return."""

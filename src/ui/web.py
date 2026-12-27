@@ -326,15 +326,15 @@ with st.sidebar:
             else:
                 ollama_model_val = selected_o_model
 
-        routing_curr = config.ROUTING_MODE if config.ROUTING_MODE in SUPPORTED_ROUTING_MODES else "hybrid"
+        routing_curr = config.ROUTING_MODE if config.ROUTING_MODE in SUPPORTED_ROUTING_MODES else "llm_first"
         selected_routing_mode = st.selectbox(
             "🧭 任務規劃路由模式 (Routing Mode)",
             SUPPORTED_ROUTING_MODES,
             index=SUPPORTED_ROUTING_MODES.index(routing_curr),
             format_func=lambda x: {
                 "two_stage_llm": "Two-Stage LLM (全語言兩階段路由 + 按鈕/狀態機確認)",
-                "hybrid": "Hybrid (預設：確定性快篩 + LLM 語意補位)",
-                "llm_first": "LLM-First (由真實模型優先 JSON 規劃，護欄兜底)",
+                "hybrid": "Hybrid (確定性快篩 + LLM 語意補位)",
+                "llm_first": "LLM-First (預設：由真實模型優先 JSON 規劃，護欄兜底)",
                 "deterministic": "Deterministic (純規則確定性，零 LLM 呼叫)",
             }.get(x, x),
             key="cfg_routing_mode_select",
@@ -537,8 +537,8 @@ with st.sidebar:
         if st.button("🔎 查詢航班起訖與機型 (BR3 航線)", width="stretch"):
             st.session_state.prompt_input = "查詢 BR3 航班航線與指派機型"
 
-        if st.button("🌟 ROTW 每週精選雙倍航線推薦 (2.0x 哩程加倍)", width="stretch"):
-            st.session_state.prompt_input = "推薦本週 ROTW 每週精選雙倍哩程航線"
+        if st.button("🌟 ROTW 每週精選航線推薦", width="stretch"):
+            st.session_state.prompt_input = "推薦本週 ROTW 每週精選航線"
 
         if st.button("🛫 航線推薦與起降側風分析 (RCTP ➔ RJAA)", width="stretch"):
             st.session_state.prompt_input = "我目前在桃園 (RCTP)，預計開 B78X 飛往成田 (RJAA)，請幫我檢查目的地天氣，推薦合適的班次，並告訴我降落時需要注意的風向風險。"
@@ -552,8 +552,8 @@ with st.sidebar:
         if st.button("🌦️ 桃園機場 (RCTP 05L) 即時天氣與側風", width="stretch"):
             st.session_state.prompt_input = "幫我查一下 RCTP 05L 即時天氣與側風"
 
-        if st.button("🗺️ 星空聯盟聯營航線推薦 (ANA / Codeshare)", width="stretch"):
-            st.session_state.prompt_input = "請推薦我幾條適合執飛的 ANA 星空聯盟 Codeshare 聯營航線"
+        if st.button("🗺️ 立榮航空航線推薦 (UNI Air)", width="stretch"):
+            st.session_state.prompt_input = "請推薦我幾條適合執飛的 UNI Air (立榮航空) 航線"
 
     with tab_sop:
         if st.button("📖 發動機啟動順序 (2->1) 與滑行速限", width="stretch"):
@@ -626,8 +626,8 @@ with st.sidebar:
         if st.button("🎒 查看飛官背包道具庫與持有特許證 (唯讀)", width="stretch"):
             st.session_state.prompt_input = "幫我看一下我的道具庫與持有的通行證"
 
-        if st.button("📅 查詢官方活動、大聯飛與 ROTW 雙倍航線", width="stretch"):
-            st.session_state.prompt_input = "查詢近期官方活動、大聯飛與每週精選雙倍航線"
+        if st.button("📅 查詢近期官方活動與本週 ROTW", width="stretch"):
+            st.session_state.prompt_input = "查詢近期官方活動與本週 ROTW"
 
         if st.button("📋 查詢近期歷史飛行報告 (PIREP)", width="stretch"):
             st.session_state.prompt_input = "查看我最近的飛行紀錄與落地接地垂直速度"
@@ -651,7 +651,7 @@ with st.sidebar:
         if st.button("📡 全球航跡雷達查詢線上在空班機動態", width="stretch"):
             st.session_state.prompt_input = "查詢目前有哪些長榮班機在線上飛行？"
 
-        if st.button("🤝 查詢星空聯盟 Codeshare 夥伴數量與名單", width="stretch"):
+        if st.button("🤝 查詢 Codeshare 聯營夥伴數量與名單", width="stretch"):
             st.session_state.prompt_input = "長榮航空現在有幾個 codeshare 夥伴？名單有哪些航空公司？"
 
 # Main Page Notice if Gemini is selected but key is missing
@@ -1075,24 +1075,124 @@ if user_prompt:
 
     st.session_state.messages.append({"role": "assistant", "content": response, "trace": trace, "ofp_data": ofp_data})
 
-# Explicit HITL PendingDispatch Confirmation Controls (immune to Prompt Injection & free-text ambiguity)
+# Persistent feedback banner after dispatch confirm/cancel completes (survives rerun)
+_dispatch_fb = st.session_state.get("last_dispatch_feedback")
+if _dispatch_fb:
+    if _dispatch_fb.get("toast_pending"):
+        st.toast(_dispatch_fb.get("title", "簽派狀態已更新"))
+        _dispatch_fb["toast_pending"] = False
+    with st.container(border=True):
+        _fb_level = _dispatch_fb.get("level", "info")
+        _fb_msg = f"**{_dispatch_fb.get('title', '')}**\n\n{_dispatch_fb.get('detail', '')}"
+        if _fb_level == "success":
+            st.success(_fb_msg)
+        elif _fb_level == "error":
+            st.error(_fb_msg)
+        else:
+            st.info(_fb_msg)
+        if st.button("關閉此狀態提示", key="btn_dismiss_dispatch_fb"):
+            st.session_state.pop("last_dispatch_feedback", None)
+            st.rerun()
+
+# Explicit HITL PendingDispatch Confirmation Controls (double-click locked + visible progress + persistent feedback)
+def _queue_pending_dispatch_action(action: str, proposal_id: str) -> None:
+    if not st.session_state.get("pending_dispatch_action"):
+        st.session_state["pending_dispatch_action"] = {"action": action, "proposal_id": proposal_id}
+
 _active_pending = st.session_state.agent.memory.get_pending()
 if _active_pending and not _active_pending.is_expired():
+    _queued_act = st.session_state.get("pending_dispatch_action")
+    _is_processing_this = bool(_queued_act and _queued_act.get("proposal_id") == _active_pending.proposal_id)
     with st.container(border=True):
         _overwrite_msg = f"（將覆蓋原簽派單 `{_active_pending.replaces_active_flight}`）" if _active_pending.replaces_active_flight else ""
         st.markdown(
             f"**待確認簽派提案** `{_active_pending.proposal_id}`："
-            f"`{_active_pending.flight_number}`（{_active_pending.dep_icao} -> {_active_pending.arr_icao}，"
+            f"`{_active_pending.flight_number}`（{_active_pending.dep_icao} → {_active_pending.arr_icao}，"
             f"機型 `{_active_pending.aircraft_type}`）{_overwrite_msg}"
         )
         _c_ok, _c_cancel = st.columns(2)
         with _c_ok:
-            if st.button(f"確認簽派 {_active_pending.flight_number}", key=f"btn_confirm_{_active_pending.proposal_id}", type="primary", width="stretch"):
-                _res = st.session_state.agent.confirm_pending_dispatch(_active_pending.proposal_id, user_context=st.session_state.user_context)
-                st.session_state.messages.append({"role": "assistant", "content": _res.get("summary") or str(_res), "trace": [], "ofp_data": _res.get("simbrief_data")})
-                st.rerun()
+            _ok_label = (
+                f"⏳ 正在簽派 {_active_pending.flight_number}..."
+                if (_is_processing_this and _queued_act.get("action") == "confirm")
+                else f"確認簽派 {_active_pending.flight_number}"
+            )
+            st.button(
+                _ok_label,
+                key=f"btn_confirm_{_active_pending.proposal_id}",
+                type="primary",
+                width="stretch",
+                disabled=_is_processing_this,
+                on_click=_queue_pending_dispatch_action,
+                args=("confirm", _active_pending.proposal_id),
+            )
         with _c_cancel:
-            if st.button("取消提案", key=f"btn_cancel_{_active_pending.proposal_id}", width="stretch"):
-                _res = st.session_state.agent.cancel_pending_dispatch(_active_pending.proposal_id)
-                st.session_state.messages.append({"role": "assistant", "content": _res.get("summary") or str(_res), "trace": [], "ofp_data": None})
-                st.rerun()
+            _cancel_label = (
+                "⏳ 正在取消..."
+                if (_is_processing_this and _queued_act.get("action") == "cancel")
+                else "取消提案"
+            )
+            st.button(
+                _cancel_label,
+                key=f"btn_cancel_{_active_pending.proposal_id}",
+                width="stretch",
+                disabled=_is_processing_this,
+                on_click=_queue_pending_dispatch_action,
+                args=("cancel", _active_pending.proposal_id),
+            )
+
+        if _is_processing_this:
+            _act_name = _queued_act.get("action")
+            _pid = _queued_act.get("proposal_id")
+            _flt = _active_pending.flight_number
+            try:
+                if _act_name == "confirm":
+                    with st.status(f"正在為您簽派 {_flt}，請勿關閉頁面...", expanded=True) as _st_box:
+                        st.write("1. 向 CrewCenter 權威航網核對航班與機型...")
+                        st.write("2. 建立 SimBrief 飛行計畫與 Active Dispatch（可能需要數秒）...")
+                        _res = st.session_state.agent.confirm_pending_dispatch(_pid, user_context=st.session_state.user_context)
+                        _r_status = str(_res.get("status") or "").upper()
+                        _ok = _r_status in ("SUCCESS", "SUCCESS_INTERNAL_DISPATCH")
+                        _st_box.update(
+                            label=f"{_flt} 簽派成功" if _ok else f"{_flt} 簽派未完成（{_r_status or 'FAILED'}）",
+                            state="complete" if _ok else "error",
+                        )
+                    _summary = _res.get("summary") or str(_res)
+                    st.session_state.messages.append({
+                        "role": "assistant",
+                        "content": _summary,
+                        "trace": [],
+                        "ofp_data": _res.get("simbrief_data"),
+                    })
+                    st.session_state["last_dispatch_feedback"] = {
+                        "level": "success" if _ok else "error",
+                        "title": f"✅ 簽派成功：{_flt}（提案 {_pid}）" if _ok else f"❌ 簽派失敗：{_flt}（狀態：{_r_status or 'FAILED'}）",
+                        "detail": (
+                            f"已寫入 CrewCenter Active Dispatch（{_active_pending.dep_icao} → {_active_pending.arr_icao}）。完整放行單已附加於上方對話紀錄。"
+                            if _ok
+                            else f"{_summary[:260]}"
+                        ),
+                        "toast_pending": True,
+                    }
+                else:
+                    _res = st.session_state.agent.cancel_pending_dispatch(_pid)
+                    _summary = _res.get("summary") or str(_res)
+                    st.session_state.messages.append({"role": "assistant", "content": _summary, "trace": [], "ofp_data": None})
+                    st.session_state["last_dispatch_feedback"] = {
+                        "level": "info",
+                        "title": f"已取消簽派提案：{_flt}（{_pid}）",
+                        "detail": "未對 CrewCenter 寫入任何簽派資料。",
+                        "toast_pending": True,
+                    }
+            except Exception as _exc:
+                _err_msg = f"執行簽派操作時發生例外：{_exc}"
+                st.session_state.messages.append({"role": "assistant", "content": f"⚠️ {_err_msg}", "trace": [], "ofp_data": None})
+                st.session_state["last_dispatch_feedback"] = {
+                    "level": "error",
+                    "title": f"❌ 簽派執行異常：{_flt}",
+                    "detail": _err_msg,
+                    "toast_pending": True,
+                }
+            finally:
+                st.session_state.pop("pending_dispatch_action", None)
+            st.rerun()

@@ -113,13 +113,15 @@ class TestCliConfigAndWizard(unittest.TestCase):
 
     def test_in_chat_pilot_linking(self):
         from src.agent import BRVAAgent
+        from src.config import config
         from src.context import UserContext
         agent = BRVAAgent()
         ctx = UserContext()
         self.assertFalse(ctx.is_authenticated)
 
-        # 1. Test Demo Pilot Shortcut with backend mock
-        with patch("src.client.backend_client.verify_token") as mock_verify:
+        # 1. Test Demo Pilot Shortcut with backend mock & fake token (works on clean clone without .env secrets)
+        with patch.object(config, "OFFICIAL_TEST_TOKEN", "mock_demo_token"), \
+             patch("src.client.backend_client.verify_token") as mock_verify:
             mock_verify.return_value = {
                 "valid": True,
                 "user": {

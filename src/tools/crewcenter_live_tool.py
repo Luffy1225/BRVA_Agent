@@ -17,85 +17,36 @@ def query_live_overview(user_context: Optional[UserContext] = None) -> Dict[str,
     # Fetch live fleet overview
     backend_res = backend_client.get("/api/fleets/live", user_token=token)
 
-    summary_data = {}
-    fleet_list = []
+    # Strict live-backend policy: never fabricate fake fleet snapshot when backend is unreachable
+    if not backend_res or not isinstance(backend_res, dict) or not backend_res.get("success"):
+        offline_msg = "⚠️ 報告長官，目前無法連線至 CrewCenter LIVE 機隊營運 API (`/api/fleets/live`)，系統不會以假機隊數據替代，請稍後重試。"
+        return {
+            "status": "CREWCENTER_OFFLINE",
+            "summary_metrics": {},
+            "in_flight_count": 0,
+            "on_ground_count": 0,
+            "maintenance_count": 0,
+            "total_fleet": 0,
+            "active_flights": [],
+            "summary": offline_msg,
+            "summary_text": offline_msg,
+        }
 
-    if backend_res and isinstance(backend_res, dict) and backend_res.get("success"):
+    # Support both legacy {summary, fleet} and live {data: ...} response shapes
+    if isinstance(backend_res.get("data"), dict):
+        summary_data = backend_res["data"].get("summary") or backend_res.get("summary") or {}
+        fleet_list = backend_res["data"].get("fleet") or backend_res.get("fleet") or []
+    elif isinstance(backend_res.get("data"), list):
+        fleet_list = backend_res["data"]
+        summary_data = backend_res.get("summary") or {
+            "total": len(fleet_list),
+            "inFlight": sum(1 for f in fleet_list if f.get("status") == "In Flight"),
+            "onGround": sum(1 for f in fleet_list if f.get("status") == "On Ground"),
+            "maintenance": sum(1 for f in fleet_list if str(f.get("status") or "").lower() == "maintenance"),
+        }
+    else:
         summary_data = backend_res.get("summary") or {}
         fleet_list = backend_res.get("fleet") or []
-
-    # Handle offline fallback or mock data
-    if not summary_data or not fleet_list:
-        summary_data = {
-            "total": 52,
-            "inFlight": 6,
-            "onGround": 42,
-            "maintenance": 4,
-            "stopped": 0,
-            "lastSyncTime": "2026-11-23T04:00:00Z"
-        }
-        fleet_list = [
-            {
-                "registration": "B-16701",
-                "aircraftType": "B777-300ER",
-                "flightNumber": "BR012",
-                "callsign": "EVA012",
-                "pilotName": "Captain Lin",
-                "originIcao": "RCTP",
-                "destinationIcao": "KLAX",
-                "status": "In Flight",
-                "altitude": 35000,
-                "speed": 485,
-                "progressPercent": 64,
-                "eteFormatted": "05h 12m",
-                "etaZulu": "06:45Z"
-            },
-            {
-                "registration": "B-17881",
-                "aircraftType": "B787-9",
-                "flightNumber": "BR867",
-                "callsign": "EVA867",
-                "pilotName": "Captain Chen",
-                "originIcao": "RCTP",
-                "destinationIcao": "VHHH",
-                "status": "In Flight",
-                "altitude": 28000,
-                "speed": 430,
-                "progressPercent": 42,
-                "eteFormatted": "00h 48m",
-                "etaZulu": "04:50Z"
-            },
-            {
-                "registration": "B-17801",
-                "aircraftType": "B787-10",
-                "flightNumber": "BR184",
-                "callsign": "EVA184",
-                "pilotName": "EVA Pilot 495",
-                "originIcao": "RCTP",
-                "destinationIcao": "RJAA",
-                "status": "In Flight",
-                "altitude": 37000,
-                "speed": 510,
-                "progressPercent": 78,
-                "eteFormatted": "00h 35m",
-                "etaZulu": "04:40Z"
-            },
-            {
-                "registration": "B-16718",
-                "aircraftType": "B777-300ER (Star Alliance)",
-                "flightNumber": "BR198",
-                "callsign": "EVA198",
-                "pilotName": None,
-                "originIcao": "RCTP",
-                "destinationIcao": "RJAA",
-                "status": "On Ground",
-                "altitude": 108,
-                "speed": 0,
-                "progressPercent": 0,
-                "eteFormatted": None,
-                "etaZulu": None
-            }
-        ]
 
     total_count = summary_data.get("total", len(fleet_list))
     in_flight_count = summary_data.get("inFlight", 0)

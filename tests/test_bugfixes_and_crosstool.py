@@ -2,7 +2,9 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
+from tests.mock_backend import fake_backend_get
 from src.agent import BRVAAgent
+from src.config import config
 from src.memory import AgentMemory
 from src.context import UserContext
 from src.llm import OfflineRuleProvider
@@ -26,6 +28,9 @@ class TestBugfixesAndCrossToolChaining(unittest.TestCase):
             delegation_token="valid_delegation_jwt",
             scopes=["dispatch", "profile:read", "store:read", "routes"],
         )
+        self._get_patcher = patch("src.client.backend_client.get", side_effect=fake_backend_get)
+        self._get_patcher.start()
+        self.addCleanup(self._get_patcher.stop)
 
     # ------------------------------------------------------------------
     # 1. Negation Guard Tests (否定指令絕不可誤觸簽派)
@@ -88,7 +93,7 @@ class TestBugfixesAndCrossToolChaining(unittest.TestCase):
     # 2. Data Sufficiency Gate Tests (資料不足絕不可判定合格)
     # ------------------------------------------------------------------
     def test_telemetry_empty_csv_returns_insufficient_data(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=config.DATA_DIR) as tmpdir:
             p = Path(tmpdir) / "empty.csv"
             p.write_text("timestamp,phase,ias_kts,gs_kts,alt_ft,vs_fpm,pitch_deg,n1_pct,gear_down,touchdown_g\n", encoding="utf-8")
             res = analyze_flight_telemetry(str(p))
@@ -100,7 +105,7 @@ class TestBugfixesAndCrossToolChaining(unittest.TestCase):
             self.assertIn("資料不足", res["summary"])
 
     def test_telemetry_missing_columns_returns_insufficient_data(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=config.DATA_DIR) as tmpdir:
             p = Path(tmpdir) / "missing_cols.csv"
             p.write_text("timestamp,phase,gs_kts\n00:01:00,TAXI,15\n00:02:00,TAXI,16\n", encoding="utf-8")
             res = analyze_flight_telemetry(str(p))
@@ -111,7 +116,7 @@ class TestBugfixesAndCrossToolChaining(unittest.TestCase):
 
     def test_telemetry_missing_touchdown_phase_returns_insufficient_data(self):
         """A mid-air partial log without landing/touchdown data must NEVER default to 1.2G PASS."""
-        with tempfile.TemporaryDirectory() as tmpdir:
+        with tempfile.TemporaryDirectory(dir=config.DATA_DIR) as tmpdir:
             p = Path(tmpdir) / "cruise_only.csv"
             p.write_text(
                 "timestamp,phase,ias_kts,gs_kts,alt_ft,touchdown_g\n"
@@ -193,14 +198,11 @@ class TestBugfixesAndCrossToolChaining(unittest.TestCase):
     def test_active_dispatch_chains_into_destination_weather(self, mock_get):
         """'查目前的簽派放行單狀態，順便檢查目的地天氣' resolves arrival ICAO from active dispatch."""
         mock_get.return_value = {
-            "success": True,
-            "data": {
-                "activeDispatch": {
-                    "flightNumber": "BR130",
-                    "originICAO": "RCTP",
-                    "destinationICAO": "RJBB",
-                    "aircraftType": "B78X",
-                }
+            "activeDispatch": {
+                "flightNumber": "BR130",
+                "departureICAO": "RCTP",
+                "arrivalICAO": "RJBB",
+                "aircraft": "B78X",
             },
         }
         resp, trace = self.agent.run(
@@ -267,7 +269,7 @@ class TestBugfixesAndCrossToolChaining(unittest.TestCase):
             model="gemini-3.5-flash-lite",
             provider="gemini",
         )
-        agent = BRVAAgent(memory=AgentMemory(), llm_provider=mock_llm, enable_enhancements=True)
+        agent = BRVAAgent(memory=AgentMemory(), llm_provider=mock_llm, enable_enhancements=True, routing_mode="hybrid")
         resp, trace = agent.run(
             "查 RCTP 05L 天氣，順便給我進場風險備忘建議",
             verbose=False,
@@ -277,6 +279,247 @@ class TestBugfixesAndCrossToolChaining(unittest.TestCase):
         self.assertIn("fetch_aviation_weather", tools)
         self.assertIn("query_flight_sop_and_regulations", tools)
         self.assertIn("RCTP", resp)
+
+    def test_missing_flight_does_not_fallback_to_rctp_weather(self):
+        """If query_flight_route_by_number returns NOT_FOUND, _FROM_PREVIOUS_ARR_ must NOT fallback to RCTP or stale memory."""
+        mock_llm = MagicMock()
+        mock_llm.is_available.return_value = True
+        mock_llm.provider_name = "ollama"
+        mock_llm.model_name = "llama3:latest"
+        mock_llm.generate.side_effect = [
+            LLMResponse(content='{"domains": ["dispatch_weather"]}', model="llama3:latest", provider="ollama"),
+            LLMResponse(
+                content='{"steps": [{"tool": "query_flight_route_by_number", "args": {"flight_number": "MN926"}, "sub_goal": "查詢 MN926"}, {"tool": "fetch_aviation_weather", "args": {"icao": "_FROM_PREVIOUS_ARR_", "runway": "_AUTO_"}, "sub_goal": "查目的地天氣"}]}',
+                model="llama3:latest",
+                provider="ollama",
+            ),
+        ]
+        mem = AgentMemory()
+        mem.working_memory.update(last_arr_icao="RJAA")
+        agent = BRVAAgent(memory=mem, llm_provider=mock_llm, enable_enhancements=True, routing_mode="two_stage_llm")
+
+        from unittest.mock import patch
+        with patch("src.agent.TOOL_REGISTRY", dict(__import__("src.tools", fromlist=["TOOL_REGISTRY"]).TOOL_REGISTRY)) as reg:
+            wx_mock = MagicMock()
+            reg["query_flight_route_by_number"] = MagicMock(return_value={
+                "status": "NOT_FOUND",
+                "summary": "航網中查無 MN926 航線資料",
+            })
+            reg["fetch_aviation_weather"] = wx_mock
+            resp, trace = agent.run("幫我查一下 MN926", verbose=False, return_trace=True)
+
+        wx_mock.assert_not_called()
+        tool_calls = [s["tool"] for s in trace if s["type"] == "tool_call"]
+        self.assertEqual(tool_calls, ["query_flight_route_by_number"])
+        self.assertNotIn("RCTP", resp)
+        self.assertNotIn("RJAA", resp)
+        self.assertIn("查無有效航線資料", resp)
+
+    def test_unresolved_weather_placeholder_without_memory_does_not_default_to_rctp(self):
+        """Direct _FROM_PREVIOUS_ARR_ with empty working memory must NOT guess RCTP."""
+        mock_llm = MagicMock()
+        mock_llm.is_available.return_value = True
+        mock_llm.provider_name = "ollama"
+        mock_llm.model_name = "llama3:latest"
+        mock_llm.generate.side_effect = [
+            LLMResponse(content='{"domains": ["dispatch_weather"]}', model="llama3:latest", provider="ollama"),
+            LLMResponse(
+                content='{"steps": [{"tool": "fetch_aviation_weather", "args": {"icao": "_FROM_PREVIOUS_ARR_", "runway": "_AUTO_"}, "sub_goal": "查目的地天氣"}]}',
+                model="llama3:latest",
+                provider="ollama",
+            ),
+        ]
+        agent = BRVAAgent(memory=AgentMemory(), llm_provider=mock_llm, enable_enhancements=True, routing_mode="two_stage_llm")
+
+        from unittest.mock import patch
+        with patch("src.agent.TOOL_REGISTRY", dict(__import__("src.tools", fromlist=["TOOL_REGISTRY"]).TOOL_REGISTRY)) as reg:
+            wx_mock = MagicMock()
+            reg["fetch_aviation_weather"] = wx_mock
+            resp, trace = agent.run("幫我查目的地天氣", verbose=False, return_trace=True)
+
+        wx_mock.assert_not_called()
+        self.assertNotIn("RCTP", resp)
+        self.assertIn("缺少有效的目的地機場代碼", resp)
+
+    def test_found_flight_resolves_previous_arr_weather(self):
+        """Positive control: when route succeeds, _FROM_PREVIOUS_ARR_ resolves to real arrival ICAO."""
+        mock_llm = MagicMock()
+        mock_llm.is_available.return_value = True
+        mock_llm.provider_name = "ollama"
+        mock_llm.model_name = "llama3:latest"
+        mock_llm.generate.side_effect = [
+            LLMResponse(content='{"domains": ["dispatch_weather"]}', model="llama3:latest", provider="ollama"),
+            LLMResponse(
+                content='{"steps": [{"tool": "query_flight_route_by_number", "args": {"flight_number": "BR184"}, "sub_goal": "查詢 BR184"}, {"tool": "fetch_aviation_weather", "args": {"icao": "_FROM_PREVIOUS_ARR_", "runway": "_AUTO_"}, "sub_goal": "查目的地天氣"}]}',
+                model="llama3:latest",
+                provider="ollama",
+            ),
+        ]
+        agent = BRVAAgent(memory=AgentMemory(), llm_provider=mock_llm, enable_enhancements=True, routing_mode="two_stage_llm")
+
+        from unittest.mock import patch
+        with patch("src.agent.TOOL_REGISTRY", dict(__import__("src.tools", fromlist=["TOOL_REGISTRY"]).TOOL_REGISTRY)) as reg:
+            wx_mock = MagicMock(return_value={
+                "success": True, "icao": "RJAA", "runway": "16R",
+                "wind_dir": 180, "wind_speed_kts": 10, "crosswind_kts": 3.4,
+                "headwind_kts": 9.4, "raw_metar": "RJAA 000000Z 18010KT", "risk_assessment": "適航",
+            })
+            reg["query_flight_route_by_number"] = MagicMock(return_value={
+                "status": "SUCCESS", "flight_number": "BR184", "dep": "RCTP", "arr": "RJAA",
+                "route": {"flight_number": "BR184", "dep": "RCTP", "arr": "RJAA", "aircraft": "B78X"},
+            })
+            reg["fetch_aviation_weather"] = wx_mock
+            resp, _ = agent.run("查 BR184 目的地天氣", verbose=False, return_trace=True)
+
+        wx_mock.assert_called_once_with(icao="RJAA", runway="16R")
+        self.assertIn("RJAA", resp)
+
+    def test_query_flight_weather_in_single_clause_checks_both_airports(self):
+        """'查一下BR3的天氣' in semantic_decomposer must chain route + both KIAD and RCTP weather."""
+        from unittest.mock import patch
+        with patch("src.agent.TOOL_REGISTRY", dict(__import__("src.tools", fromlist=["TOOL_REGISTRY"]).TOOL_REGISTRY)) as reg:
+            wx_mock = MagicMock(side_effect=lambda icao, runway: {
+                "success": True, "icao": icao, "runway": runway,
+                "wind_dir": 180, "wind_speed_kts": 10, "crosswind_kts": 3.0,
+                "headwind_kts": 9.5, "raw_metar": f"{icao} 000000Z 18010KT", "risk_assessment": "適航",
+            })
+            reg["query_flight_route_by_number"] = MagicMock(return_value={
+                "status": "SUCCESS", "flight_number": "BR3", "dep": "KIAD", "arr": "RCTP",
+                "route": {"flight_number": "BR3", "dep": "KIAD", "arr": "RCTP", "aircraft": "B789"},
+            })
+            reg["fetch_aviation_weather"] = wx_mock
+            resp, trace = self.agent.run("查一下BR3的天氣", verbose=False, return_trace=True)
+
+        tools = [s["tool"] for s in trace if s["type"] == "tool_call"]
+        self.assertEqual(tools, ["query_flight_route_by_number", "fetch_aviation_weather", "fetch_aviation_weather"])
+        self.assertEqual([c.kwargs["icao"] for c in wx_mock.call_args_list], ["KIAD", "RCTP"])
+        self.assertIn("KIAD", resp)
+        self.assertIn("RCTP", resp)
+
+    def test_query_flight_destination_weather_only_checks_arr(self):
+        """'查一下BR3的目的地天氣' checks only RCTP after resolving BR3."""
+        from unittest.mock import patch
+        with patch("src.agent.TOOL_REGISTRY", dict(__import__("src.tools", fromlist=["TOOL_REGISTRY"]).TOOL_REGISTRY)) as reg:
+            wx_mock = MagicMock(return_value={
+                "success": True, "icao": "RCTP", "runway": "05L",
+                "wind_dir": 60, "wind_speed_kts": 12, "crosswind_kts": 2.1,
+                "headwind_kts": 11.8, "raw_metar": "RCTP 000000Z 06012KT", "risk_assessment": "適航",
+            })
+            reg["query_flight_route_by_number"] = MagicMock(return_value={
+                "status": "SUCCESS", "flight_number": "BR3", "dep": "KIAD", "arr": "RCTP",
+                "route": {"flight_number": "BR3", "dep": "KIAD", "arr": "RCTP", "aircraft": "B789"},
+            })
+            reg["fetch_aviation_weather"] = wx_mock
+            resp, _ = self.agent.run("查一下BR3的目的地天氣", verbose=False, return_trace=True)
+
+        wx_mock.assert_called_once_with(icao="RCTP", runway="05L")
+        self.assertIn("RCTP", resp)
+
+    def test_bare_weather_query_without_airport_does_not_guess_rctp(self):
+        """'幫我查天氣' with no airport or memory must NOT silently query RCTP."""
+        from unittest.mock import patch
+        with patch("src.agent.TOOL_REGISTRY", dict(__import__("src.tools", fromlist=["TOOL_REGISTRY"]).TOOL_REGISTRY)) as reg:
+            wx_mock = MagicMock()
+            reg["fetch_aviation_weather"] = wx_mock
+            agent = BRVAAgent(memory=AgentMemory(), enable_enhancements=True)
+            resp, trace = agent.run("幫我查天氣", verbose=False, return_trace=True)
+
+        wx_mock.assert_not_called()
+        self.assertNotIn("METAR RCTP", resp)
+
+    def test_default_routing_mode_is_llm_first(self):
+        """Default BRVAAgent / config routing mode must be llm_first (not rule-first hybrid)."""
+        agent = BRVAAgent(memory=AgentMemory())
+        self.assertEqual(agent.routing_mode, "llm_first")
+
+    def test_auto_runway_normalized_for_direct_icao_weather(self):
+        """Direct fetch_aviation_weather(icao='RJAA', runway='AUTO') must resolve to DEFAULT_RUNWAYS['RJAA']."""
+        mock_llm = MagicMock()
+        mock_llm.is_available.return_value = True
+        mock_llm.provider_name = "gemini"
+        mock_llm.model_name = "gemini-3.5-flash-lite"
+        mock_llm.generate.return_value = LLMResponse(
+            content='{"steps": [{"tool": "fetch_aviation_weather", "args": {"icao": "RJAA", "runway": "AUTO"}, "sub_goal": "查成田天氣"}]}',
+            model="gemini-3.5-flash-lite",
+            provider="gemini",
+        )
+        agent = BRVAAgent(memory=AgentMemory(), llm_provider=mock_llm, routing_mode="llm_first")
+        from unittest.mock import patch
+        with patch("src.agent.TOOL_REGISTRY", dict(__import__("src.tools", fromlist=["TOOL_REGISTRY"]).TOOL_REGISTRY)) as reg:
+            wx_mock = MagicMock(return_value={
+                "success": True, "icao": "RJAA", "runway": "16R",
+                "wind_dir": 180, "wind_speed_kts": 5, "crosswind_kts": 1.7,
+                "headwind_kts": 4.7, "raw_metar": "RJAA 000000Z 18005KT", "risk_assessment": "適航",
+            })
+            reg["fetch_aviation_weather"] = wx_mock
+            resp, _ = agent.run("查 RJAA 天氣", verbose=False, return_trace=True)
+
+        wx_mock.assert_called_once_with(icao="RJAA", runway="16R")
+        self.assertNotIn("跑道 AUTO", resp)
+        self.assertIn("跑道 16R", resp)
+
+    def test_confirm_pending_dispatch_blocks_concurrent_duplicate(self):
+        """Second overlapping confirm_pending_dispatch call for the same proposal_id returns IN_PROGRESS."""
+        import threading
+        from unittest.mock import patch
+        from src.memory import PendingDispatch
+
+        agent = BRVAAgent(memory=AgentMemory())
+        pending = PendingDispatch(
+            flight_number="BR184", dep_icao="RCTP", arr_icao="RJAA",
+            aircraft_type="B78X", recommended_runway="16R",
+            estimated_time="2h 40m", crosswind_kts=1.0,
+        )
+        agent.memory.set_pending(pending)
+        pid = pending.proposal_id
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_route_check(*args, **kwargs):
+            entered.set()
+            release.wait(timeout=3)
+            return {"status": "SUCCESS", "flight_number": "BR184", "dep": "RCTP", "arr": "RJAA", "route": {"dep": "RCTP", "arr": "RJAA", "aircraft": "B78X"}}
+
+        with patch("src.agent.query_flight_route_by_number", side_effect=slow_route_check), \
+             patch("src.agent.generate_dispatch", return_value={"status": "SUCCESS", "summary": "ok"}):
+            results = {}
+            t1 = threading.Thread(target=lambda: results.__setitem__("t1", agent.confirm_pending_dispatch(pid)))
+            t1.start()
+            entered.wait(timeout=2)
+            results["t2"] = agent.confirm_pending_dispatch(pid)
+            release.set()
+            t1.join(timeout=3)
+
+        self.assertEqual(results["t1"]["status"], "SUCCESS")
+        self.assertEqual(results["t2"]["status"], "IN_PROGRESS")
+
+    def test_generate_dispatch_resolves_llm_placeholder_args(self):
+        """If llm_first emits _FROM_PREVIOUS_STEP_ / _AUTO_ without _from_step, agent resolves real ICAO & aircraft."""
+        mock_llm = MagicMock()
+        mock_llm.is_available.return_value = True
+        mock_llm.provider_name = "gemini"
+        mock_llm.model_name = "gemini-3.5-flash-lite"
+        mock_llm.generate.return_value = LLMResponse(
+            content='{"steps": [{"tool": "query_flight_route_by_number", "args": {"flight_number": "BR3"}, "sub_goal": "查 BR3"}, {"tool": "generate_dispatch", "args": {"flight_number": "BR3", "dep_icao": "_FROM_PREVIOUS_STEP_", "arr_icao": "_FROM_PREVIOUS_STEP_", "aircraft_type": "_AUTO_"}, "sub_goal": "簽派 BR3"}]}',
+            model="gemini-3.5-flash-lite",
+            provider="gemini",
+        )
+        agent = BRVAAgent(memory=AgentMemory(), llm_provider=mock_llm, routing_mode="llm_first")
+        from unittest.mock import patch
+        captured = []
+        with patch("src.agent.TOOL_REGISTRY", dict(__import__("src.tools", fromlist=["TOOL_REGISTRY"]).TOOL_REGISTRY)) as reg:
+            reg["query_flight_route_by_number"] = MagicMock(return_value={
+                "status": "SUCCESS", "flight_number": "BR3", "dep": "KIAD", "arr": "RCTP", "aircraft": "B789",
+                "route": {"flight_number": "BR3", "dep": "KIAD", "arr": "RCTP", "aircraft": "B789"},
+            })
+            reg["generate_dispatch"] = lambda **kw: (captured.append(kw) or {"status": "SUCCESS", "summary": "ok"})
+            agent.run("幫我簽派 BR3", verbose=False, return_trace=True)
+
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0]["dep_icao"], "KIAD")
+        self.assertEqual(captured[0]["arr_icao"], "RCTP")
+        self.assertEqual(captured[0]["aircraft_type"], "B789")
 
 
 if __name__ == "__main__":

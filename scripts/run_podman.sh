@@ -83,10 +83,10 @@ case "$MODE" in
         ;;
     --test)
         ensure_image
-        echo "[TEST 1/3] Full Unit Test Suite (157 tests)..."
+        echo "[TEST 1/3] Offline Unit Test Suite (177 tests; live tests require RUN_LIVE_TESTS=1)..."
         podman run --rm "$IMAGE_NAME" python -m unittest discover tests -p "test_*.py"
-        echo "[TEST 2/3] End-to-End Demo Scenarios (14 scenarios)..."
-        podman run --rm "$IMAGE_NAME" python scripts/demo_test_suite.py
+        echo "[TEST 2/3] End-to-End Demo Scenarios (14 scenarios, mocked backend)..."
+        podman run --rm "$IMAGE_NAME" python scripts/demo_test_suite.py --mock-backend
         echo "[TEST 3/3] Reproducible Before/After Experiment (N=20)..."
         podman run --rm "$IMAGE_NAME" python experiments/run_experiment.py
         echo "[OK] All container verification suites passed."

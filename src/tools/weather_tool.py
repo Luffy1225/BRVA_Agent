@@ -42,6 +42,17 @@ def fetch_aviation_weather(icao: str, runway: Optional[str] = "16R") -> Dict[str
             "error": f"Invalid ICAO code '{icao}'. Must be 4 uppercase letters.",
         }
 
+    # Normalize placeholder runway values so AUTO/_AUTO_ never turns into 0 deg heading
+    raw_rwy = str(runway or "").strip().upper()
+    if raw_rwy in ("", "AUTO", "_AUTO_"):
+        try:
+            from src.planner import DEFAULT_RUNWAYS
+            runway = DEFAULT_RUNWAYS.get(clean_icao, "16R")
+        except Exception:
+            runway = "16R"
+    else:
+        runway = raw_rwy
+
     # 1. Try fetching from Backend Production / Staging API
     backend_res = backend_client.get("/api/weather/metar", params={"airport": clean_icao, "icao": clean_icao})
     raw_metar = ""
@@ -52,16 +63,24 @@ def fetch_aviation_weather(icao: str, runway: Optional[str] = "16R") -> Dict[str
         elif isinstance(metar_data, str):
             raw_metar = metar_data
 
-    # 2. Fallback to typical realistic METAR if backend is offline or airport not found
+    # 2. Strict live-backend policy: never fabricate fake METAR data when backend is unreachable
     if not raw_metar:
-        fallback_metars = {
-            "RCTP": "RCTP 210800Z 06018G28KT 9999 FEW020 BKN040 24/18 Q1016 NOSIG",
-            "RJAA": "RJAA 210800Z 20015G25KT 9999 FEW030 22/16 Q1008 NOSIG",
-            "RJBB": "RJBB 210800Z 23010KT 9999 SKC 20/14 Q1012 NOSIG",
-            "VHHH": "VHHH 210800Z 08014KT 9999 FEW025 26/20 Q1014 NOSIG",
-            "RCKH": "RCKH 210800Z 34008KT 9999 SCT025 28/22 Q1012 NOSIG",
+        status_code = backend_res.get("_status_code") if isinstance(backend_res, dict) else None
+        err_detail = (
+            f"後端氣象 API 回傳 HTTP {status_code}"
+            if status_code
+            else "無法連線至 CrewCenter 氣象 API (`/api/weather/metar`) 或查無即時 METAR 報文"
+        )
+        msg = f"⚠️ 無法取得 **{clean_icao}** 即時 METAR 氣象資料（{err_detail}）。系統不會偽造離線氣象或側風數值，請確認後端連線後再試。"
+        return {
+            "success": False,
+            "status": "CREWCENTER_OFFLINE",
+            "icao": clean_icao,
+            "runway": runway or "16R",
+            "error": err_detail,
+            "summary": msg,
+            "summary_text": msg,
         }
-        raw_metar = fallback_metars.get(clean_icao, f"{clean_icao} 210800Z 09012KT 9999 FEW030 22/15 Q1013")
 
     # 3. Parse wind direction and speed using Regex
     wind_match = re.search(r'(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?KT', raw_metar)
