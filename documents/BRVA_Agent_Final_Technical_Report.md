@@ -166,7 +166,7 @@ BRVA Agent 是給長榮虛擬航空（BRVA）飛官與教官使用的容器化 A
 詳細步驟見根目錄 [`README.md`](../README.md)：
 1. 需求：Podman 4.x+（或 Python 3.10+）、2 GB RAM（本地 Ollama 建議 8 GB+）。
 2. 取得程式：`git clone https://github.com/Luffy1225/BRVA_Agent.git && cd BRVA_Agent`。
-3. 環境變數：複製 `.env.example` 為 `.env`，依需要填 `OLLAMA_BASE_URL`、`GEMINI_API_KEY`、`OFFICIAL_TEST_TOKEN`。
+3. 環境變數：**助教／評審提示** — 作業繳交檔案中已另附 `.env`，不需特殊設定，只需將 `.env` 放到專案根目錄 `BRVA_Agent/.env`（與 `README.md`、`Containerfile`、`.env.example` 同層）即可直接啟動；GitHub 倉儲不含 `.env`（未放置時啟動腳本會自動複製 `.env.example`）。
 4. 建置：`podman build -t aeroagent:v1 -f Containerfile .`（或 `./scripts/run_podman.sh --build`）。
 5. 啟動：`./scripts/run_podman.sh --web`（開 `http://localhost:8501`）或 `--cli`。
 6. 測試：離線 `python -m unittest discover tests -p "test_*.py"`（預期 **`Ran 185 tests — OK (skipped=8)`**，177 項實跑通過）；實機契約 `$env:RUN_LIVE_TESTS="1"; python -m unittest tests/test_live_contract.py -v`（預期 **`8 / 8 OK`**，含 15 個真實 `GET` 端點與 26 顆側邊欄按鈕，簽派 2 題為 dry-run）；展示 `python scripts/demo_test_suite.py --mock-backend`；基準 `python experiments/run_experiment.py`。

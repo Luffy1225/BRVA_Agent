@@ -77,7 +77,10 @@ python -m streamlit run src/ui/web.py --server.port 8501
 
 ## 環境變數（`.env`）
 
-第一次執行啟動腳本若沒有 `.env`，會從 `.env.example` 複製一份。要連 Ollama、Gemini 或 CrewCenter 帳號，直接編輯 `.env`：
+> **助教／評審提示**：繳交的作業檔案中會另外附上設定好的 `.env` 檔案，**不需進行特殊設定**；只需將該 `.env` 放到專案根目錄 **`BRVA_Agent/.env`**（與 `README.md`、`Containerfile`、`.env.example` 同層），再執行 `.\scripts\run_podman.ps1`（Windows）或 `./scripts/run_podman.sh`（Linux / macOS）即可直接啟動。  
+> *（為保護金鑰，GitHub 公開倉儲內不會包含 `.env`；若未放置 `.env`，啟動腳本會自動從 `.env.example` 複製一份並以離線規則模式運作。）*
+
+若要自行調整 Ollama、Gemini 或 CrewCenter 帳號，直接編輯 `.env`：
 
 | 變數 | 預設 / 範例 | 說明 |
 | :--- | :--- | :--- |
